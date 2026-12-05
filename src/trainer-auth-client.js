@@ -195,11 +195,17 @@ export function createTrainerAuthClient(api,{
         ...(fileName?{fileName}:{})}
     });
   }
+  async function publishTemplates(spaceId,templates,expectedRevision){
+    if(!validSeasonCloudId(spaceId))throw Error("Team-Space-ID ungültig.");
+    return call("/spaces/"+spaceId+"/publish-templates",{
+      teamSpace:true,method:"POST",data:{expectedRevision,templates}
+    });
+  }
   // This is an authenticated resource request (not a player invite). Raw
   // responses keep the download checksum and revision headers intact.
   async function fetchTeamSpaceResource(spaceId,suffix){
     if(!validSeasonCloudId(spaceId)||
-      !(suffix==="/catalog"||
+      !(suffix==="/catalog"||suffix==="/templates"||
         /^\/seasons\/[0-9a-f-]{36}\/download$/i.test(suffix)||
         /^\/games\/sg-[a-z0-9_-]{1,80}\/download$/i.test(suffix)))
       throw Error("Team-Space-Ressource ungültig.");
@@ -227,7 +233,7 @@ export function createTrainerAuthClient(api,{
   }
   return {getConfig,signup,login,logout,requestVerification,resetPassword,
     refresh,me,register,claimFirstAdmin,listSpaces,createSpace,createSeason,catalog,
-    listUsers,setApproval,issuePublisherKey,publishSeason,publishGame,
+    listUsers,setApproval,issuePublisherKey,publishSeason,publishGame,publishTemplates,
     fetchTeamSpaceResource,linkSpace,
     hasSession:()=>Boolean(refreshToken),
     rememberDevice:()=>rememberDevice,setRememberDevice,api:endpoint};

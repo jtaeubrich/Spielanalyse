@@ -1,4 +1,4 @@
-const CACHE_NAME = "handball-spielanalyse-network-first-v68";
+const CACHE_NAME = "handball-spielanalyse-network-first-v69";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -9,9 +9,9 @@ const APP_SHELL = [
   "./src/season-files.js",
   "./src/season-update.js?v=1",
   "./src/season-sync-client.js?v=1",
-  "./src/team-space-client.js?v=4",
+  "./src/team-space-client.js?v=5",
   "./src/team-space-publication.js?v=4",
-  "./src/trainer-auth-client.js?v=5",
+  "./src/trainer-auth-client.js?v=6",
   "./src/video-official-reconcile.js?v=1",
   "./src/season-selection.js",
   "./src/analysis-perspective.js",

@@ -62,6 +62,7 @@ async function mockSpace(page){
       return route.fulfill({status:200,headers,
         body:JSON.stringify({spaceId:SPACE,trainerAccess:"individual"})});
     if(url.pathname.endsWith("/catalog")){
+      if(cloud.templates)data.catalog.templates={revision:1,kinds:Object.keys(cloud.templates)};
       if(cloud.hidePublished&&cloud.lastPublish){
         data.catalog.seasons=[];data.catalog.games=[];
       }
@@ -82,7 +83,9 @@ async function mockSpace(page){
         body:JSON.stringify({spaceId:SPACE,gameId:GAME,revision:2,itemRevision:1})});
     }
     let body,revision;
-    if(url.pathname.endsWith("/games/"+GAME+"/download")){
+    if(url.pathname.endsWith("/templates")&&cloud.templates){
+      body=JSON.stringify(cloud.templates);revision=1;
+    }else if(url.pathname.endsWith("/games/"+GAME+"/download")){
       body=JSON.stringify(data.game);revision=cloud.revision;
     }else if(url.pathname.endsWith("/seasons/"+SEASON+"/download")){
       body=JSON.stringify(data.season);revision=cloud.revision;
@@ -762,4 +765,21 @@ test("Team Space is the only visible invitation flow and exposes its link outsid
   await expect(page.locator("#seasonCloudPanel")).toBeHidden();
   await expect(page.locator("#seasonCloudInvite")).toBeHidden();
   await expect(page.locator("#seasonCloudPublish")).toBeHidden();
+});
+
+test("reader can adopt team graphics without losing unrelated local templates",async({page})=>{
+  const cloud=await mockSpace(page);
+  const local="<html><body>Lokaler Endstand</body></html>";
+  const key="handballSpielanalyse.instagramTemplates.v1";
+  await page.addInitScript(({key,local})=>localStorage.setItem(key,JSON.stringify({endstand:local})),{key,local});
+  cloud.templates={matchday:"<html><body>Team Matchday</body></html>"};
+  await page.goto("/#"+new URLSearchParams({teamspace:SPACE,key:READER,api:API}));
+  await page.locator("#homeRecentOptions .home-list-row").filter({hasText:"Team Space verbunden"})
+    .getByRole("button",{name:"Laden"}).click();
+  await expect(page.locator("#teamSpaceTemplatesAvailable")).toHaveText("Matchday");
+  await page.locator("#teamSpaceLoadTemplates").click();
+  await expect(page.locator("#teamSpaceTemplatesStatus")).toHaveText("Teamvorlagen auf diesem Gerät übernommen.");
+  expect(await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),key))
+    .toEqual({endstand:local,...cloud.templates});
+  expect(cloud.calls.filter(call=>call.method==="POST")).toHaveLength(0);
 });

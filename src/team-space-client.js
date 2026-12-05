@@ -105,6 +105,15 @@ export function downloadTeamSpaceGame(connection,gameId,options){
   if(!teamSpaceGameId(gameId))throw Error("Spielkennung ungültig.");
   return verifiedDownload(connection,"/games/"+gameId+"/download",options);
 }
+export function downloadTeamSpaceTemplates(connection,options){
+  return verifiedDownload(connection,"/templates",options);
+}
+export async function publishTeamSpaceTemplates(connection,templates,adminToken,expectedRevision){
+  const response=await request(connection,"/publish-templates",{
+    method:"POST",adminToken,data:{expectedRevision,templates}
+  });
+  return response.json();
+}
 export async function publishTeamSpaceSeason(connection,archive,adminToken,
     expectedRevision,seasonId=null,{fetcher=fetch}={}){
   if(!Number.isInteger(expectedRevision)||expectedRevision<0)

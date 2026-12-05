@@ -2,6 +2,7 @@
 // Metadata is private; game contents are immutable per version in GCS.
 const ID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const GAME=/^sg-[a-z0-9_-]{1,80}$/i;
+const TEMPLATE_KINDS=["matchday","endstand","highlight"];
 const label=x=>String(x||"").trim();
 const matchId=g=>String(g?.officialSource?.matchId||"").trim();
 const title=g=>label(g?.gameName)||[g?.home?.name,g?.away?.name].filter(Boolean).join(" – ")||"Spiel";
@@ -9,6 +10,7 @@ const date=g=>String(g?.gameDate||"").slice(0,10);
 export function publicTeamCatalog(meta){
   return {spaceId:meta.id,name:meta.name,revision:meta.revision,updatedAt:meta.updatedAt,
     trainerAccess:meta.trainerHash?"individual":"legacy",
+    templates:meta.templates?{revision:meta.templates.revision,kinds:meta.templates.kinds}:null,
     seasons:Object.values(meta.seasons||{}).map(s=>({
       id:s.id,name:s.name,revision:s.revision,publishedAt:s.publishedAt,
       gameCount:s.gameIds.length,gameIds:s.gameIds,preferredTeam:s.preferredTeam||""
@@ -44,10 +46,10 @@ export async function handleTeamSpace(req,res,url,{store,adminToken,now,idFactor
     // Raw credentials are returned once and are never stored in cloud metadata.
     send(res,201,{spaceId,name,readToken,trainerToken,revision:0});return true;
   }
-  const match=/^\/spaces\/([^/]+)\/(catalog|publish-season|publish-game|rotate-reader|rotate-trainer|claim-trainer|verify-trainer|seasons\/([^/]+)\/download|games\/([^/]+)\/download)$/.exec(url.pathname);
+  const match=/^\/spaces\/([^/]+)\/(catalog|templates|publish-templates|publish-season|publish-game|rotate-reader|rotate-trainer|claim-trainer|verify-trainer|seasons\/([^/]+)\/download|games\/([^/]+)\/download)$/.exec(url.pathname);
   if(!match||!ID.test(match[1]))throw err(404,"NOT_FOUND","Team Space nicht gefunden.");
   const [,spaceId,action,seasonId,gameId]=match;
-  const write=["publish-season","publish-game","rotate-reader",
+  const write=["publish-season","publish-game","publish-templates","rotate-reader",
     "rotate-trainer","claim-trainer","verify-trainer"].includes(action);
   if(req.method!==(write?"POST":"GET"))
     throw err(405,"METHOD_NOT_ALLOWED",write?"POST erforderlich.":"GET erforderlich.");
@@ -70,7 +72,7 @@ export async function handleTeamSpace(req,res,url,{store,adminToken,now,idFactor
   const isAccountRequest=stored.authMode==="firebase"&&trainerAccounts&&
     /^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(
       req.headers.authorization||"");
-  const accountAction=!write||["publish-season","publish-game"].includes(action);
+  const accountAction=!write||["publish-season","publish-game","publish-templates"].includes(action);
   if(isAccountRequest&&accountAction){
     const account=await trainerAccounts.identity(req,{approved:true});
     if(stored.ownerUid!==account.uid&&!(write&&account.isAdmin))
@@ -102,6 +104,12 @@ export async function handleTeamSpace(req,res,url,{store,adminToken,now,idFactor
     "X-Item-Revision":String(revision),"X-Content-Sha256":hash,
     "Access-Control-Expose-Headers":"X-Item-Revision, X-Content-Sha256"
   });
+  if(action==="templates"){
+    const entry=meta.templates;
+    if(!entry)throw err(404,"NOT_FOUND","Keine Teamvorlagen veröffentlicht.");
+    const data=await store.readSpaceGame(entry.objectKey);
+    res.writeHead(200,headers(entry.revision,entry.sha256));res.end(data);return true;
+  }
   if(action.startsWith("games/")){
     const game=GAME.test(gameId)?meta.games[gameId]:null;
     if(!game)throw err(404,"NOT_FOUND","Spiel nicht gefunden.");
@@ -129,6 +137,30 @@ export async function handleTeamSpace(req,res,url,{store,adminToken,now,idFactor
   const body=await bodyJson(req);
   if(!Number.isInteger(body?.expectedRevision)||body.expectedRevision!==meta.revision)
     throw err(409,"REVISION_CONFLICT","Team Space wurde inzwischen geändert. Bitte erneut laden.");
+  if(action==="publish-templates"){
+    const templates=body.templates;
+    const kinds=Object.keys(templates||{});
+    if(!templates||typeof templates!=="object"||!kinds.length||
+      kinds.some(kind=>!TEMPLATE_KINDS.includes(kind)||typeof templates[kind]!=="string"||
+        !templates[kind].trim()||Buffer.byteLength(templates[kind],"utf8")>4_000_000))
+      throw err(400,"INVALID_TEMPLATES","Ungültige Bildvorlagen (max. 4 MB je Vorlage).");
+    const previous=meta.templates
+      ?JSON.parse((await store.readSpaceGame(meta.templates.objectKey)).toString("utf8"))
+      :{};
+    const merged={...previous,...templates};
+    const bytes=Buffer.from(JSON.stringify(merged),"utf8"),hash=sha(bytes);
+    if(hash!==meta.templates?.sha256){
+      const revision=(meta.templates?.revision||0)+1;
+      const objectKey="spaces/"+spaceId+"/templates/"+revision+"-"+idFactory()+".json";
+      await store.writeSpaceGame(objectKey,bytes);
+      meta.templates={objectKey,revision,sha256:hash,kinds:Object.keys(merged)};
+      meta.revision++;
+      meta.updatedAt=stamp;
+      await store.updateSpace(spaceId,meta,generation);
+    }
+    send(res,200,{spaceId,revision:meta.revision,templates:publicTeamCatalog(meta).templates});
+    return true;
+  }
   const used=new Set();
   async function upsert(inputId,data,fileName,selected,season=null){
     if(!data||typeof data!=="object"||!data.home||!data.away||!Array.isArray(data.events))

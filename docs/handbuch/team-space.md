@@ -47,6 +47,19 @@ lokal. Spieler können die Cloud nicht selbst aktualisieren.
 gespeichert. Für einen Gerätewechsel oder eine Neuinstallation zusätzlich
 regelmäßig eine **private Sicherung** erstellen.
 
+## Bild- und Instagram-Vorlagen
+
+Trainer importieren ihre HTML-Vorlagen wie gewohnt im Setup oder Videotab.
+Über **Team Space → Saisons und Spiele veröffentlichen → Meine Bild- und
+Instagram-Vorlagen veröffentlichen** geben sie die auf dem Gerät
+gespeicherten Vorlagen für Matchday, Halbzeit/Endstand und Highlights frei.
+Eine Veröffentlichung aktualisiert die freigegebenen Vorlagen derselben Art.
+
+Leser wählen im geöffneten Team Space **Teamvorlagen übernehmen**. Die App
+speichert die Vorlagen für die Bilderstellung und Instagram-Exporte auf dem
+Gerät. Vor dem Ersetzen abweichender lokaler Vorlagen fragt die App nach.
+Eingebettete Bilder sind Teil der HTML-Vorlage.
+
 ## Neues Trainerkonto (E-Mail und Passwort)
 
 Zusätzlich zum bisherigen schlüsselbasierten Zugang gibt es einen

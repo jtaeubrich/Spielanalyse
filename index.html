@@ -1759,6 +1759,10 @@ body.phone-match-layout.video-workflow-layout #matchTab #matchNearbyEvents{
           <button type="button" class="btn" id="teamSpaceTrainerEntry">Trainer anmelden oder registrieren</button>
         </section>
         <div id="teamSpaceCatalog" hidden>
+          <h3>Bild- und Instagram-Vorlagen</h3>
+          <p id="teamSpaceTemplatesAvailable" class="number-help"></p>
+          <button type="button" class="btn" id="teamSpaceLoadTemplates">Teamvorlagen übernehmen</button>
+          <p id="teamSpaceTemplatesStatus" class="number-help" role="status"></p>
           <h3>Saisons</h3>
           <p class="number-help">Wähle eine Saison zum Laden oder Öffnen. Deine eigenen Anmerkungen bleiben auf deinem Gerät.</p>
           <div class="home-list" id="teamSpaceSeasons"></div>
@@ -1956,6 +1960,9 @@ body.phone-match-layout.video-workflow-layout #matchTab #matchNearbyEvents{
             </label>
             <p class="number-help">Ohne Online-Saisonzuordnung erscheint das Spiel nur unter „Freigegebene Einzelspiele und Saisonspiele“, nicht innerhalb einer Saison.</p>
             <button class="btn primary" id="teamSpacePublishGameBtn" type="button">Einzelspiel veröffentlichen</button>
+          </div>
+          <div class="teamspace-fields">
+            <button type="button" class="btn primary" id="teamSpacePublishTemplates">Meine Bild- und Instagram-Vorlagen veröffentlichen</button>
           </div>
           <p id="teamSpacePublishStatus" class="number-help" role="status" aria-live="polite">Noch keine Veröffentlichung von diesem Gerät bestätigt.</p>
           <button type="button" class="btn" id="teamSpaceVerifyPublish">Veröffentlichung im Cloud-Katalog prüfen</button>
@@ -2698,8 +2705,8 @@ import { findKnownTeamRecord, mergeAliases, renameKnownTeamRecord, teamRosterSta
 import { handballNetMatchId, hbNameKey, hbPrepare, hbVenue } from "./src/handball360.js?v=147";
 import { parseHandball360TeamId, validateHandball360SeasonSchedule, seasonScheduleStatus, buildHandball360SeasonGame, appendNewHandball360SeasonGames, seasonMatchIdentity, seasonMatchUrl, syncSeasonFixtureSchedule, assignHandball360Match, seedKnownSeasonRosters, enrichSeasonGameFromOfficial, officialSeasonLogoEntries, mergeOfficialSeasonLogoRecord } from "./src/season-handball360.js?v=3";
 import { handball360Kickoff } from "./src/handball360-kickoff.js?v=1";
-import {parseTeamSpaceInvite,makeTeamSpaceInvite,createTeamSpace,chronologicalTeamSpaceGames,teamSpaceCatalog as coreTeamSpaceCatalog,downloadTeamSpaceSeason as coreDownloadTeamSpaceSeason,downloadTeamSpaceGame as coreDownloadTeamSpaceGame,publishTeamSpaceSeason,publishTeamSpaceGame,rotateTeamSpaceReadToken,claimTeamSpaceTrainerToken,verifyTeamSpaceTrainerToken,rotateTeamSpaceTrainerToken} from "./src/team-space-client.js?v=4";
-import {createTrainerAuthClient} from "./src/trainer-auth-client.js?v=5";
+import {parseTeamSpaceInvite,makeTeamSpaceInvite,createTeamSpace,chronologicalTeamSpaceGames,teamSpaceCatalog as coreTeamSpaceCatalog,downloadTeamSpaceSeason as coreDownloadTeamSpaceSeason,downloadTeamSpaceGame as coreDownloadTeamSpaceGame,publishTeamSpaceSeason,publishTeamSpaceGame,downloadTeamSpaceTemplates,publishTeamSpaceTemplates,rotateTeamSpaceReadToken,claimTeamSpaceTrainerToken,verifyTeamSpaceTrainerToken,rotateTeamSpaceTrainerToken} from "./src/team-space-client.js?v=5";
+import {createTrainerAuthClient} from "./src/trainer-auth-client.js?v=6";
 import {preparePublishedGameRefresh} from "./src/season-update.js?v=1";
 import {publicGameForTeamSpace,publicSeasonForTeamSpace,publicationSharingSummary,
   publicGameSignature,comparePublicGames} from "./src/team-space-publication.js?v=4";
@@ -2724,7 +2731,7 @@ import { makeInstagramZip, chronologicalHighlights, instagramMp4Type } from "./s
 import { instagramTemplate, teamLogoFor } from "./src/instagram-template.js";
 import { validateInstagramTemplate, templatePrompt } from "./src/instagram-template-manager.js?v=146";
 import { fillInstagramHtml, rasterizeInstagramHtml } from "./src/instagram-html-renderer.js?v=148";
-import { readInstagramTemplates, saveInstagramTemplates, halftimeScore } from "./src/instagram-workflow.js";
+import { readInstagramTemplates, saveInstagramTemplates, INSTAGRAM_KINDS, halftimeScore } from "./src/instagram-workflow.js";
 import { exportTeamCollection, parseTeamCollection, mergeTeamCollections, mapOfficialSides } from "./src/team-metadata-sync.js";
 import { connectClipAudio } from "./src/clip-audio.js";
 import { normalizeSceneWindow as coreNormalizeSceneWindow, clipWindowAt as coreClipWindowAt, buildClipEntries as coreBuildClipEntries, totalClipDuration as coreTotalClipDuration, nearestActiveClip as coreNearestActiveClip } from "./src/clip-core.js";
@@ -6480,10 +6487,16 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
   }
   function teamSpaceRenderCatalog(){
     teamSpaceRenderControls();
+    $("teamSpaceTemplatesStatus").textContent="";
     const catalog=teamSpaceCatalogData,seasonHost=$("teamSpaceSeasons"),
       gameHost=$("teamSpaceGames");
     seasonHost.replaceChildren();gameHost.replaceChildren();
     if(!catalog)return;
+    const kinds=catalog.templates?.kinds||[];
+    $("teamSpaceTemplatesAvailable").textContent=kinds.length
+      ?kinds.map(kind=>instagramTemplateKinds[kind]).filter(Boolean).join(" · ")
+      :"Keine Teamvorlagen veröffentlicht.";
+    $("teamSpaceLoadTemplates").disabled=!kinds.length;
     for(const season of catalog.seasons){
       const local=teamSpaceLocalSeason(season.id);
       const outdated=local&&Number(local.revision)<season.revision;
@@ -9969,6 +9982,53 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
   }
   const importedInstagramTemplates=readInstagramTemplates(localStorage);
   const instagramTemplateKinds={matchday:"Matchday",endstand:"Halbzeit / Endstand",highlight:"Highlights"};
+  async function changeTeamSpaceTemplates(publish){
+    if(teamSpaceBusy)return;
+    const connection=teamActiveConnection();
+    if(!connection)return;
+    const status=$(publish?"teamSpacePublishStatus":"teamSpaceTemplatesStatus");
+    teamSpaceBusy=true;
+    try{
+      if(publish){
+        if(!teamSpaceCanPublish())throw Error("Bitte als Trainer anmelden.");
+        const secret=$("teamSpaceAdminToken").value.trim();
+        const account=connection.role==="account";
+        if(!account&&!secret)throw Error("Trainer-Schlüssel fehlt.");
+        const kinds=INSTAGRAM_KINDS.filter(kind=>importedInstagramTemplates[kind]);
+        if(!kinds.length)throw Error("Bitte zuerst eine HTML-Vorlage im Setup oder Videotab importieren.");
+        const templates=Object.fromEntries(kinds.map(kind=>[kind,importedInstagramTemplates[kind]]));
+        const catalog=await teamSpaceCatalog(connection);
+        if(!confirm("Diese Vorlagen in „"+catalog.name+"“ für alle Leser veröffentlichen?\n\n"+
+          kinds.map(kind=>instagramTemplateKinds[kind]).join(", ")+
+          "\nVorhandene Teamvorlagen derselben Art werden ersetzt."))return;
+        if(account)await trainerAccountApi().publishTemplates(connection.spaceId,templates,catalog.revision);
+        else await publishTeamSpaceTemplates(connection,templates,secret,catalog.revision);
+        status.textContent="Teamvorlagen veröffentlicht.";
+        if(teamActiveConnection()?.spaceId===connection.spaceId)await teamSpaceRefreshCatalog();
+      }else{
+        const {data}=await downloadTeamSpaceTemplates(connection,teamSpaceReadOptions(connection));
+        if(teamActiveConnection()?.spaceId!==connection.spaceId)return;
+        const kinds=INSTAGRAM_KINDS.filter(kind=>typeof data?.[kind]==="string");
+        if(!kinds.length||kinds.some(kind=>!validateInstagramTemplate(data[kind],kind).valid))
+          throw Error("Der Team Space enthält ungültige HTML-Vorlagen.");
+        const replacements=kinds.filter(kind=>importedInstagramTemplates[kind]&&
+          importedInstagramTemplates[kind]!==data[kind]);
+        if(replacements.length&&!confirm("Lokale Vorlagen durch die Vorlagen aus „"+
+          (connection.name||"Team Space")+"“ ersetzen?\n\n"+
+          replacements.map(kind=>instagramTemplateKinds[kind]).join(", ")))return;
+        const next={...importedInstagramTemplates,...Object.fromEntries(kinds.map(kind=>[kind,data[kind]]))};
+        saveInstagramTemplates(localStorage,next);
+        Object.assign(importedInstagramTemplates,next);
+        $("instagramTemplatePreviewHost").style.display="none";
+        updateInstagramTemplateStatus();
+        status.textContent="Teamvorlagen auf diesem Gerät übernommen.";
+      }
+    }catch(error){
+      status.textContent=error?.message||"Teamvorlagen konnten nicht übertragen werden.";
+    }finally{teamSpaceBusy=false}
+  }
+  $("teamSpacePublishTemplates").onclick=()=>changeTeamSpaceTemplates(true);
+  $("teamSpaceLoadTemplates").onclick=()=>changeTeamSpaceTemplates(false);
   function showInstagramTemplateCheck(kind,result){
     const old=document.getElementById("instagramTemplateCheckDialog");if(old)old.remove();
     const dialog=document.createElement("dialog");dialog.id="instagramTemplateCheckDialog";
@@ -10266,7 +10326,7 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("./sw.js?v=179",{updateViaCache:"none"}).then(registration => {
+        navigator.serviceWorker.register("./sw.js?v=180",{updateViaCache:"none"}).then(registration => {
           registration.update().catch(() => {});
         }).catch(error => {
           console.warn("Service Worker konnte nicht registriert werden.", error);

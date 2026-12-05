@@ -230,3 +230,30 @@ test("Legacy spaces can be claimed once without changing existing season or read
   assert.equal(current.readerHash,createHash("sha256").update(read).digest("hex"));
   assert.equal(current.revision,4);
 }));
+
+test("Team templates are versioned separately and readable with the team invitation",()=>environment(async({call})=>{
+  const created=(await call("POST","/spaces/v2",ADMIN,{authVersion:2,name:"TSV"})).data;
+  const root="/spaces/"+SPACE_ID, publish=root+"/publish-templates";
+  const matchday="<html><body>Matchday</body></html>";
+  const highlight="<html><body>Highlight</body></html>";
+  assert.equal((await call("GET",root+"/templates",created.readToken)).status,404);
+  assert.equal((await call("POST",publish,created.readToken,
+    {expectedRevision:0,templates:{matchday}})).status,401);
+  assert.equal((await call("POST",publish,created.trainerToken,
+    {expectedRevision:0,templates:{unknown:matchday}})).status,400);
+  const first=await call("POST",publish,created.trainerToken,{expectedRevision:0,templates:{matchday}});
+  assert.equal(first.status,200);
+  assert.equal(first.data.templates.revision,1);
+  assert.equal((await call("POST",publish,created.trainerToken,
+    {expectedRevision:0,templates:{highlight}})).status,409);
+  const second=await call("POST",publish,created.trainerToken,{expectedRevision:1,templates:{highlight}});
+  assert.equal(second.status,200);
+  assert.equal(second.data.templates.revision,2);
+  assert.equal((await call("GET",root+"/templates")).status,401);
+  const downloaded=await call("GET",root+"/templates",created.readToken);
+  assert.deepEqual(downloaded.data,{matchday,highlight});
+  assert.equal(downloaded.headers.get("x-content-sha256"),createHash("sha256").update(downloaded.raw).digest("hex"));
+  const catalog=await call("GET",root+"/catalog",created.readToken);
+  assert.deepEqual(catalog.data.templates,{revision:2,kinds:["matchday","highlight"]});
+  assert.deepEqual(catalog.data.games,[]);
+}));

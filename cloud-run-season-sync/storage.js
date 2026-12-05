@@ -37,7 +37,7 @@ export function createGcsSeasonStore({bucketName,storage=new Storage()}={}){
       metadata:{cacheControl:"private,no-store"}
     });
   }
-  const spaceGameKey=/^spaces\/[0-9a-f-]{36}\/games\/sg-[a-z0-9_-]{1,80}\/\d+-[0-9a-f-]{36}\.json$/i;
+  const spaceContentKey=/^spaces\/[0-9a-f-]{36}\/(?:games\/sg-[a-z0-9_-]{1,80}|templates)\/\d+-[0-9a-f-]{36}\.json$/i;
   return {
     async create(id,metadata){
       const file=bucket.file(filename(id));
@@ -110,7 +110,7 @@ export function createGcsSeasonStore({bucketName,storage=new Storage()}={}){
       });
     },
     async writeSpaceGame(path,bytes){
-      if(!spaceGameKey.test(path))throw Error("Invalid space game path");
+      if(!spaceContentKey.test(path))throw Error("Invalid space game path");
       await bucket.file(path).save(bytes,{
         resumable:false,contentType:"application/json",
         preconditionOpts:{ifGenerationMatch:0},
@@ -118,7 +118,7 @@ export function createGcsSeasonStore({bucketName,storage=new Storage()}={}){
       });
     },
     async readSpaceGame(path){
-      if(!spaceGameKey.test(path))throw Error("Invalid space game path");
+      if(!spaceContentKey.test(path))throw Error("Invalid space game path");
       const [bytes]=await bucket.file(path).download();
       return bytes;
     },
