@@ -51,6 +51,8 @@ test.beforeEach(async({page})=>{
   // These mocked fixtures must not change meaning when CI runs on a later date.
   await page.clock.setFixedTime(new Date("2026-10-01T12:00:00Z"));
   await page.addInitScript(() => localStorage.setItem("handballSpielanalyse.proxyToken", "playwright-fake-proxy-token"));
+  // Keep the new direct logo request deterministic: default to CORS/network failure.
+  await page.route("https://handball360.isquad.de/images/**",route=>route.abort("failed"));
   await page.route("**/handball360-proxy-235703972531.europe-west1.run.app/**",async route=>{
     const request = route.request();
     const cors={"access-control-allow-origin":"*","access-control-allow-methods":"GET, OPTIONS","access-control-allow-headers":"Authorization"};
@@ -156,10 +158,10 @@ test("season-wide sync updates postponed fixtures and fills missing logos withou
     ?{...item,date:"2026-11-07T15:00:00Z"}:item)};
   const official=payload("378107","2026-11-07T15:00:00Z");
   official.match.data[0].local.club={
-    id:"home-club",logo:"https://handball360.isquad.de/images/afiliacion_clubs/5512/club1.jpg"
+    id:"home-club",logo:"https://handball360.isquad.de/images/afiliacion_clubs/5512/square_club1.jpg"
   };
   official.match.data[0].visitor.club={
-    id:"away-club",logo:"https://handball360.isquad.de/images/afiliacion_clubs/5512/club2.jpg"
+    id:"away-club",logo:"https://handball360.isquad.de/images/afiliacion_clubs/5512/square_club2.jpg"
   };
   const tinyPng=Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO/a2iwAAAAASUVORK5CYII=",
@@ -170,13 +172,23 @@ test("season-wide sync updates postponed fixtures and fills missing logos withou
   await page.route("**/match/378107",route=>route.fulfill({
     status:200,contentType:"application/json",body:JSON.stringify(official)
   }));
-  await page.route(/\/logo\?url=/,route=>route.fulfill({status:200,contentType:"image/png",body:tinyPng}));
+  let directRequests=0,proxyRequests=0;
+  await page.route("https://handball360.isquad.de/images/**",route=>{
+    directRequests++;
+    return route.fulfill({status:200,headers:{"access-control-allow-origin":"*"},contentType:"image/png",body:tinyPng});
+  });
+  await page.route(/\/logo\?url=/,route=>{
+    proxyRequests++;
+    return route.fulfill({status:200,contentType:"image/png",body:tinyPng});
+  });
   await page.locator("#seasonH360Preview").click();
   page.once("dialog",dialog=>dialog.accept());
   await page.locator("#seasonH360Sync").click();
   await expect(page.locator("#seasonH360Status")).toContainText("1 Spiele geprüft");
   await expect(page.locator("#seasonH360Status")).toContainText("1 Terminänderungen");
   await expect(page.locator("#seasonH360Status")).toContainText("2 Vereinslogos geladen");
+  expect(directRequests).toBe(2);
+  expect(proxyRequests).toBe(0);
   await page.locator("#seasonH360Close").click();
   const [download]=await Promise.all([
     page.waitForEvent("download"),page.locator("#seasonExport").click()
