@@ -4438,9 +4438,7 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
           if(!updated.logoDataUrl&&updated.logoUrl){
             if(!cachedLogos.has(updated.logoUrl)){
               cachedLogos.set(updated.logoUrl,(async()=>{
-                const response=await fetch(HANDBALL_NET_WORKER+"/logo?url="+encodeURIComponent(updated.logoUrl),{
-                  headers:{Authorization:proxyBearerToken()}
-                });
+                const response=await fetchOfficialLogo(updated.logoUrl);
                 log("logo response",{name:entry.teamName,status:response.status,contentType:response.headers.get("content-type")});
                 if(!response.ok)throw Error("Logo-Proxy HTTP "+response.status);
                 const blob=await response.blob();
@@ -8419,7 +8417,7 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
       const updated={...saved,handball360TeamId:logo.teamId,handball360ClubId:logo.clubId,logoUrl:logo.logoUrl};
       if(!saved.logoDataUrl) {
         try {
-          const response=await fetch(HANDBALL_NET_WORKER+"/logo?url="+encodeURIComponent(logo.logoUrl),{headers:{Authorization:proxyBearerToken()}});
+          const response=await fetchOfficialLogo(logo.logoUrl);
           if(!response.ok)throw Error("HTTP "+response.status);
           const blob=await response.blob();
           if(!["image/jpeg","image/png","image/webp"].includes(blob.type)||blob.size>1024*1024)throw Error("Bildtyp oder Dateigröße nicht unterstützt");
@@ -8508,7 +8506,7 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
             updated.logoUrl=logo.logoUrl;
             if(!record.logoDataUrl||record.logoUrl!==logo.logoUrl){
               try{
-                const logoResponse=await fetch(HANDBALL_NET_WORKER+"/logo?url="+encodeURIComponent(logo.logoUrl),{headers:{Authorization:proxyBearerToken()}});
+                const logoResponse=await fetchOfficialLogo(logo.logoUrl);
                 log("logo response",{side:current,status:logoResponse.status,contentType:logoResponse.headers.get("content-type")});
                 if(!logoResponse.ok)throw Error("Logo HTTP "+logoResponse.status);
                 const blob=await logoResponse.blob();log("logo blob",{side:current,type:blob.type,size:blob.size});
@@ -8533,6 +8531,23 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
     finally{log("finished");button.disabled=false}
   };
   const HANDBALL_NET_WORKER="https://handball360-proxy-235703972531.europe-west1.run.app";
+  async function fetchOfficialLogo(url){
+    const u=new URL(url);
+    if(u.protocol!=="https:"||u.hostname!=="handball360.isquad.de"||u.port||u.username||u.password||u.search||u.hash||!/^\/images\/afiliacion_clubs\/[0-9]+\/square_[a-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(u.pathname))throw Error("Ungültige offizielle Logo-URL");
+    try{
+      const response=await fetch(u.href,{mode:"cors",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(6000)});
+      if(response.ok&&["image/png","image/jpeg","image/webp"].includes((response.headers.get("content-type")||"").split(";")[0])){
+        const blob=await response.blob();
+        if(blob.size>0&&blob.size<=1048576)return new Response(blob,{status:200,headers:{"Content-Type":blob.type,"X-Logo-Source":"direct"}});
+      }
+    }catch{/* CORS or network: use the authenticated proxy. */}
+    const response=await fetch(HANDBALL_NET_WORKER+"/logo?url="+encodeURIComponent(u.href),{headers:{Authorization:proxyBearerToken()}});
+    if(!response.ok){
+      let detail="";try{const data=await response.json();detail=[data?.error?.code,data?.error?.message].filter(Boolean).join(": ");}catch{}
+      throw Error("Logo HTTP "+response.status+(detail?" · "+detail:""));
+    }
+    return response;
+  }
   // The proxy credential must never be committed to the PWA source or game files.
   const PROXY_TOKEN_STORAGE_KEY="handballSpielanalyse.proxyToken";
   function storedProxyToken(){try{return (localStorage.getItem(PROXY_TOKEN_STORAGE_KEY)||"").trim()}catch{return ""}}
@@ -10223,7 +10238,7 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
       let failure="";
       if(!logoDataUrl)for(const url of urls){
         try{
-          const response=await fetch(HANDBALL_NET_WORKER+"/logo?url="+encodeURIComponent(url),{headers:{Authorization:proxyBearerToken()}});
+          const response=await fetchOfficialLogo(url);
           log("logo response",{side,url:safeUrl(url),status:response.status,contentType:response.headers.get("content-type")});
           if(!response.ok)throw Error("HTTP "+response.status);
           const blob=await response.blob();
