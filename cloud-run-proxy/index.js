@@ -138,12 +138,22 @@ async function sendLogo(req,res) {
   const url=normalizeLogoUrl(req.query.url);
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),TIMEOUT_MS);
+  let phase="connect",attempts=0,redirectCount=0,upstreamStatus=null;
+  const trace=[];
+  const describe=error=>{
+    const clean=value=>String(value||"").replace(/https?:\/\/\S+/g,"[URL]").replace(/Bearer\s+\S+/gi,"[redacted]").slice(0,240);
+    const cause=error?.cause;
+    return {name:clean(error?.name),message:clean(error?.message),causeCode:clean(cause?.code||error?.code),causeMessage:clean(cause?.message),causes:Array.isArray(cause?.errors)?cause.errors.slice(0,5).map(e=>({code:clean(e?.code),message:clean(e?.message)})):[]};
+  };
   try {
     let upstream,current=url;
     for(let attempt=0,redirects=0;;){
+      attempts++;phase="connect";
       try{upstream=await fetch(current,{signal:controller.signal,redirect:"manual",headers:{Accept:"image/jpeg,image/png,image/webp",Referer:"https://handball360.isquad.de/","User-Agent":"Spielanalyse/2.0"}});}
-      catch(error){if(controller.signal.aborted||attempt++>=1)throw error;continue;}
+      catch(error){trace.push({attempt:attempts,phase,...describe(error)});if(controller.signal.aborted||attempt++>=1)throw error;continue;}
+      upstreamStatus=upstream.status;trace.push({attempt:attempts,status:upstream.status});
       if([301,302,303,307,308].includes(upstream.status)){
+        phase="redirect";redirectCount++;
         const location=upstream.headers.get("location");
         await upstream.body?.cancel();
         if(!location||redirects++>=3)throw new ApiError(502,"LOGO_REDIRECT_FAILED","Logo-Weiterleitung ungueltig.");
@@ -153,18 +163,23 @@ async function sendLogo(req,res) {
       if([429,500,502,503,504].includes(upstream.status)&&attempt++<1){await upstream.body?.cancel();continue;}
       break;
     }
+    phase="validate-response";
     if(!upstream.ok)throw new ApiError(502,"LOGO_UPSTREAM_ERROR","Logo-Server: HTTP "+upstream.status);
     const type=(upstream.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
     if(!["image/jpeg","image/png","image/webp"].includes(type))throw new ApiError(502,"INVALID_LOGO_RESPONSE","Kein unterstuetztes Bildformat.");
     const length=Number(upstream.headers.get("content-length")||0);
     if(length>1048576)throw new ApiError(413,"LOGO_TOO_LARGE","Logo groesser als 1 MB.");
+    phase="read-body";
     const chunks=[];let size=0;
     for await(const chunk of upstream.body){size+=chunk.length;if(size>1048576)throw new ApiError(413,"LOGO_TOO_LARGE","Logo groesser als 1 MB.");chunks.push(chunk);}
+    phase="send-response";
     res.set({"Content-Type":type,"Cache-Control":"public, max-age=3600","X-Content-Type-Options":"nosniff"});
     return res.send(Buffer.concat(chunks));
   }catch(error){
-    if(error instanceof ApiError)throw error;
-    throw new ApiError(controller.signal.aborted?504:502,"LOGO_FETCH_FAILED","Logo konnte nicht abgerufen werden.");
+    const diagnostic={version:"proxy-logo-debug-2",phase,attempts,redirectCount,upstreamStatus,aborted:controller.signal.aborted,trace};
+    if(error instanceof ApiError){error.details={...error.details,diagnostic};throw error;}
+    diagnostic.exception=describe(error);
+    throw new ApiError(controller.signal.aborted?504:502,"LOGO_FETCH_FAILED","Logo konnte nicht abgerufen werden.",{diagnostic});
   }finally{clearTimeout(timeout);controller.abort();}
 }
 
