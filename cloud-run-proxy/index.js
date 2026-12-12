@@ -139,7 +139,20 @@ async function sendLogo(req,res) {
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),TIMEOUT_MS);
   try {
-    const upstream=await fetch(url,{signal:controller.signal,redirect:"error",headers:{Accept:"image/jpeg,image/png,image/webp"}});
+    let upstream,current=url;
+    for(let attempt=0,redirects=0;;){
+      try{upstream=await fetch(current,{signal:controller.signal,redirect:"manual",headers:{Accept:"image/jpeg,image/png,image/webp",Referer:"https://handball360.isquad.de/","User-Agent":"Spielanalyse/2.0"}});}
+      catch(error){if(controller.signal.aborted||attempt++>=1)throw error;continue;}
+      if([301,302,303,307,308].includes(upstream.status)){
+        const location=upstream.headers.get("location");
+        await upstream.body?.cancel();
+        if(!location||redirects++>=3)throw new ApiError(502,"LOGO_REDIRECT_FAILED","Logo-Weiterleitung ungueltig.");
+        try{current=normalizeLogoUrl(new URL(location,current).href);}catch{throw new ApiError(502,"LOGO_REDIRECT_FAILED","Logo-Weiterleitung nicht erlaubt.");}
+        continue;
+      }
+      if([429,500,502,503,504].includes(upstream.status)&&attempt++<1){await upstream.body?.cancel();continue;}
+      break;
+    }
     if(!upstream.ok)throw new ApiError(502,"LOGO_UPSTREAM_ERROR","Logo-Server: HTTP "+upstream.status);
     const type=(upstream.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
     if(!["image/jpeg","image/png","image/webp"].includes(type))throw new ApiError(502,"INVALID_LOGO_RESPONSE","Kein unterstuetztes Bildformat.");
