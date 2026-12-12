@@ -30,32 +30,6 @@ const game = {
   selected: true
 };
 
-function legacyGameSummary(game) {
-  const events = game.state.events || [];
-  const own = game.ownTeam;
-  const opp = game.opponentTeam;
-  const ownShots = events.filter(
-    (e) => e.team === own && ["goal", "save", "miss", "block", "shot"].includes(e.type)
-  );
-  const oppShots = events.filter(
-    (e) => e.team === opp && ["goal", "save", "miss", "block", "shot"].includes(e.type)
-  );
-  const goals = events.filter((e) => e.team === own && e.type === "goal").length;
-  const against = events.filter((e) => e.team === opp && e.type === "goal").length;
-  const saves = events.filter((e) => e.team === opp && e.type === "save").length;
-  const errors = events.filter((e) => e.team === own && e.type === "error").length;
-  return {
-    goals,
-    against,
-    ownShots: ownShots.length,
-    oppShots: oppShots.length,
-    saves,
-    errors,
-    shotPct: ownShots.length ? (goals / ownShots.length) * 100 : 0,
-    savePct: saves + against ? (saves / (saves + against)) * 100 : 0
-  };
-}
-
 function pct(a, b) {
   return b ? Math.round((a / b) * 100) : 0;
 }
@@ -104,6 +78,8 @@ function legacyTeamAggregate(games, role) {
 
   return {
     goals,
+    against,
+    decidedShots: decided,
     misses,
     shotRate: pct(goals, decided),
     attackEff: pct(goals, decided + errors),
@@ -117,8 +93,11 @@ function legacyTeamAggregate(games, role) {
 }
 
 describe("season core", () => {
-  test("preserves the existing HKN game summary exactly", () => {
-    expect(seasonGameSummary(game)).toEqual(legacyGameSummary(game));
+  test("HKN game summary agrees with team aggregate", () => {
+    const summary=seasonGameSummary(game), aggregate=seasonTeamAggregate([game],"own");
+    expect(summary.saves).toBe(aggregate.saves);
+    expect(summary.savePct).toBe(aggregate.saveRate);
+    expect(summary.shotPct).toBe(aggregate.shotRate);
     expect(seasonGameSummary(game).goals).toBe(35);
     expect(seasonGameSummary(game).against).toBe(26);
   });
@@ -429,3 +408,15 @@ describe("season Handball360 player identity", () => {
     expect(rows.find((row) => row.key === key).games.size).toBe(2);
   });
 });
+
+ test("one goalkeeper: 7 saves and 32 conceded give 18 percent, not opponent save rate",()=>{
+  const keeper={id:"tw",isTW:true,vorname:"Test",nachname:"Keeper"};
+  for(const own of ["home","away"]){
+    const opp=own==="home"?"away":"home";
+    const events=[...Array.from({length:7},()=>({type:"save",team:own,pId:"tw"})),...Array.from({length:32},()=>({type:"goal",team:opp,againstTwId:"tw"})),...Array.from({length:10},()=>({type:"save",team:opp})),{type:"miss",team:opp},{type:"block",team:own},{type:"shot",team:opp}];
+    const g={id:"test",ownTeam:own,opponentTeam:opp,state:{[own]:{players:[keeper]},[opp]:{players:[]},events}};
+    const summary=seasonGameSummary(g),aggregate=seasonTeamAggregate([g]);
+    const player=seasonPlayerAggregate([g],{playerKey:p=>p.id})[0];
+    expect(summary.saves).toBe(7);expect(summary.against).toBe(32);expect(summary.savePct).toBe(18);expect(aggregate.saveRate).toBe(18);expect(player.rate).toBe(18);
+  }
+ });
