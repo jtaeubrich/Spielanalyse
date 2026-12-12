@@ -1763,6 +1763,7 @@ body.phone-match-layout.video-workflow-layout #matchTab #matchNearbyEvents{
           <p id="teamSpaceTemplatesAvailable" class="number-help"></p>
           <button type="button" class="btn" id="teamSpaceLoadTemplates">Teamvorlagen übernehmen</button>
           <p id="teamSpaceTemplatesStatus" class="number-help" role="status"></p>
+          <h3>Vereinslogos</h3><p id="teamSpaceLogosStatus" class="number-help" role="status"></p><button type="button" class="btn" id="teamSpaceLoadLogos">Vereinslogos übernehmen</button>
           <h3>Saisons</h3>
           <p class="number-help">Wähle eine Saison zum Laden oder Öffnen. Deine eigenen Anmerkungen bleiben auf deinem Gerät.</p>
           <div class="home-list" id="teamSpaceSeasons"></div>
@@ -1963,6 +1964,7 @@ body.phone-match-layout.video-workflow-layout #matchTab #matchNearbyEvents{
           </div>
           <div class="teamspace-fields">
             <button type="button" class="btn primary" id="teamSpacePublishTemplates">Meine Bild- und Instagram-Vorlagen veröffentlichen</button>
+            <button type="button" class="btn" id="teamSpacePublishLogos">Vereinslogos veröffentlichen</button>
           </div>
           <p id="teamSpacePublishStatus" class="number-help" role="status" aria-live="polite">Noch keine Veröffentlichung von diesem Gerät bestätigt.</p>
           <button type="button" class="btn" id="teamSpaceVerifyPublish">Veröffentlichung im Cloud-Katalog prüfen</button>
@@ -2706,8 +2708,8 @@ import { findKnownTeamRecord, mergeAliases, renameKnownTeamRecord, teamRosterSta
 import { handballNetMatchId, hbNameKey, hbPrepare, hbVenue } from "./src/handball360.js?v=147";
 import { parseHandball360TeamId, validateHandball360SeasonSchedule, seasonScheduleStatus, buildHandball360SeasonGame, appendNewHandball360SeasonGames, seasonMatchIdentity, seasonMatchUrl, syncSeasonFixtureSchedule, assignHandball360Match, seedKnownSeasonRosters, enrichSeasonGameFromOfficial, officialSeasonLogoEntries, mergeOfficialSeasonLogoRecord } from "./src/season-handball360.js?v=3";
 import { handball360Kickoff } from "./src/handball360-kickoff.js?v=1";
-import {parseTeamSpaceInvite,makeTeamSpaceInvite,createTeamSpace,chronologicalTeamSpaceGames,teamSpaceCatalog as coreTeamSpaceCatalog,downloadTeamSpaceSeason as coreDownloadTeamSpaceSeason,downloadTeamSpaceGame as coreDownloadTeamSpaceGame,publishTeamSpaceSeason,publishTeamSpaceGame,downloadTeamSpaceTemplates,publishTeamSpaceTemplates,rotateTeamSpaceReadToken,claimTeamSpaceTrainerToken,verifyTeamSpaceTrainerToken,rotateTeamSpaceTrainerToken} from "./src/team-space-client.js?v=5";
-import {createTrainerAuthClient} from "./src/trainer-auth-client.js?v=6";
+import {parseTeamSpaceInvite,makeTeamSpaceInvite,createTeamSpace,chronologicalTeamSpaceGames,teamSpaceCatalog as coreTeamSpaceCatalog,downloadTeamSpaceSeason as coreDownloadTeamSpaceSeason,downloadTeamSpaceGame as coreDownloadTeamSpaceGame,publishTeamSpaceSeason,publishTeamSpaceGame,downloadTeamSpaceTemplates,publishTeamSpaceTemplates,downloadTeamSpaceLogos,publishTeamSpaceLogos,rotateTeamSpaceReadToken,claimTeamSpaceTrainerToken,verifyTeamSpaceTrainerToken,rotateTeamSpaceTrainerToken} from "./src/team-space-client.js?v=6";
+import {createTrainerAuthClient} from "./src/trainer-auth-client.js?v=7";
 import {preparePublishedGameRefresh} from "./src/season-update.js?v=1";
 import {publicGameForTeamSpace,publicSeasonForTeamSpace,publicationSharingSummary,
   publicGameSignature,comparePublicGames} from "./src/team-space-publication.js?v=4";
@@ -6535,6 +6537,8 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
       ?kinds.map(kind=>instagramTemplateKinds[kind]).filter(Boolean).join(" · ")
       :"Keine Teamvorlagen veröffentlicht.";
     $("teamSpaceLoadTemplates").disabled=!kinds.length;
+    $("teamSpaceLoadLogos").disabled=!catalog.logos?.count;
+    $("teamSpaceLogosStatus").textContent=catalog.logos?.count?catalog.logos.count+" Logo-Zuordnungen verfügbar.":"Keine Vereinslogos veröffentlicht.";
     for(const season of catalog.seasons){
       const local=teamSpaceLocalSeason(season.id);
       const outdated=local&&Number(local.revision)<season.revision;
@@ -6621,6 +6625,8 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
       if(teamSpaceSelectedId!==id)return;
       teamSpaceCatalogData=catalog;
       teamSpaceRenderCatalog();
+      if(catalog.logos?.count)try{await loadTeamSpaceLogoCollection(connection,catalog);}catch(error){$("teamSpaceLogosStatus").textContent="Logo-Synchronisierung: "+error.message;}
+      if(teamSpaceSelectedId!==id)return;
       teamSpaceShowPublication(catalog);
       const updates=catalog.seasons.filter(s=>{
         const link=teamSpaceLocalSeason(s.id);
@@ -10044,6 +10050,54 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
   }
   const importedInstagramTemplates=readInstagramTemplates(localStorage);
   const instagramTemplateKinds={matchday:"Matchday",endstand:"Halbzeit / Endstand",highlight:"Highlights"};
+  const teamLogoSyncRevisions=new Map();
+  async function loadTeamSpaceLogoCollection(connection,catalog,{force=false}={}){
+    if(!catalog.logos?.count)return;
+    if(!force&&teamLogoSyncRevisions.get(connection.spaceId)===catalog.logos.revision)return;
+    const {data}=await downloadTeamSpaceLogos(connection,teamSpaceReadOptions(connection));
+    if(teamActiveConnection()?.spaceId!==connection.spaceId)return;
+    if(!Array.isArray(data)||data.length>200||data.some(r=>!r||typeof r.name!=="string"||!r.name.trim()||typeof r.teamId!=="string"||typeof r.clubId!=="string"||!Array.isArray(r.aliases)||r.aliases.some(a=>typeof a!=="string")||typeof r.image!=="string"||r.image.length>1400000||!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(r.image)))throw Error("Ungültige Logo-Sammlung.");
+    const records=await listInternalRecords(INTERNAL_ROSTER_STORE);
+    const norm=v=>String(v||"").trim().toLocaleLowerCase("de");
+    for(const entry of data){
+      const sameName=r=>[r.teamName,...(r.aliases||[])].some(n=>norm(n)===norm(entry.name));
+      const saved=records.find(r=>entry.teamId&&String(r.handball360TeamId||"")===entry.teamId)||records.find(r=>sameName(r)&&(!entry.teamId||!r.handball360TeamId));
+      const base=saved||buildRosterRecord({id:rosterTeamKey(entry.name),teamName:entry.name,players:[]});
+      if(!saved&&records.some(r=>r.id===base.id))continue;
+      const updated={...base,aliases:[...new Set([...(base.aliases||[]),...entry.aliases,entry.name].filter(n=>n&&norm(n)!==norm(base.teamName)))],handball360TeamId:base.handball360TeamId||entry.teamId,handball360ClubId:base.handball360ClubId||entry.clubId,logoDataUrl:base.logoDataUrl&&!base.teamSpaceLogoSource?base.logoDataUrl:entry.image,teamSpaceLogoSource:base.logoDataUrl&&!base.teamSpaceLogoSource?undefined:connection.spaceId};
+      await writeInternalRecord(INTERNAL_ROSTER_STORE,updated);
+      if(saved)Object.assign(saved,updated);else records.push(updated);
+    }
+    await refreshKnownRosterOptions();
+    teamLogoSyncRevisions.set(connection.spaceId,catalog.logos.revision);
+    $("teamSpaceLogosStatus").textContent=data.length+" Logo-Zuordnungen übernommen. Lokale eigene Logos bleiben erhalten.";
+  }
+  $("teamSpaceLoadLogos").onclick=async()=>{
+    const connection=teamActiveConnection();if(!connection||teamSpaceBusy)return;
+    teamSpaceBusy=true;
+    try{await loadTeamSpaceLogoCollection(connection,await teamSpaceCatalog(connection),{force:true});}
+    catch(error){$("teamSpaceLogosStatus").textContent=error.message;}finally{teamSpaceBusy=false;}
+  };
+  $("teamSpacePublishLogos").onclick=async()=>{
+    const connection=teamActiveConnection();if(!connection||teamSpaceBusy)return;
+    teamSpaceBusy=true;
+    const status=$("teamSpacePublishStatus");
+    try{
+      if(!teamSpaceCanPublish())throw Error("Bitte als Trainer anmelden.");
+      const catalog=await teamSpaceCatalog(connection),records=await listInternalRecords(INTERNAL_ROSTER_STORE);
+      const names=new Set();
+      const norm=v=>String(v||"").trim().toLocaleLowerCase("de");
+      for(const game of seasonGames)for(const side of ["home","away"])if(game.state?.[side]?.name)names.add(norm(game.state[side].name));
+      for(const side of ["home","away"])if(state[side]?.name)names.add(norm(state[side].name));
+      const logos=records.filter(r=>[r.teamName,...(r.aliases||[])].some(n=>names.has(norm(n)))&&typeof r.logoDataUrl==="string"&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(r.logoDataUrl)&&(!r.teamSpaceLogoSource||r.teamSpaceLogoSource===connection.spaceId)).map(r=>({name:r.teamName,teamId:String(r.handball360TeamId||""),clubId:String(r.handball360ClubId||""),aliases:r.aliases||[],image:r.logoDataUrl}));
+      if(!logos.length)throw Error("Keine Logos für das aktuelle Spiel oder die geladene Saison gefunden.");
+      if(!confirm(logos.length+" Logo-Zuordnungen aus dem aktuellen Spiel bzw. der geladenen Saison in „"+catalog.name+"“ veröffentlichen? Keine Spielerdaten werden übertragen."))return;
+      if(connection.role==="account")await trainerAccountApi().publishLogos(connection.spaceId,logos,catalog.revision);
+      else{const secret=$("teamSpaceAdminToken").value.trim();if(!secret)throw Error("Trainer-Schlüssel fehlt.");await publishTeamSpaceLogos(connection,logos,secret,catalog.revision);}
+      status.textContent=logos.length+" Logo-Zuordnungen veröffentlicht.";
+      if(teamActiveConnection()?.spaceId===connection.spaceId)await teamSpaceRefreshCatalog();
+    }catch(error){status.textContent=error.message;}finally{teamSpaceBusy=false;}
+  };
   async function changeTeamSpaceTemplates(publish){
     if(teamSpaceBusy)return;
     const connection=teamActiveConnection();
