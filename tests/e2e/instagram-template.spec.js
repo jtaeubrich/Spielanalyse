@@ -95,6 +95,19 @@ test("Setup creates standalone Matchday PNG without a video",async ({page})=>{
  await page.locator("#setupMatchdayPng").click();
  await expect(page.locator("#setupMatchdayDownload")).toBeEnabled({timeout:20000});
  await expect(page.locator("#setupMatchdayExportStatus")).toContainText("1080 × 1350");
+ await expect(page.locator("#setupMatchdayLogoDebug")).toBeVisible();
+ await page.locator("#setupMatchdayLogoDebug > summary").click();
+ const diagnostic=JSON.parse(await page.locator("#setupMatchdayLogoDebugText").inputValue());
+ expect(diagnostic.version).toBe("logo-debug-1");
+ expect(diagnostic.steps).toEqual(expect.arrayContaining([
+   expect.objectContaining({step:"input"}),
+   expect.objectContaining({step:"resolved",side:"home"}),
+   expect.objectContaining({step:"resolved",side:"away"}),
+   expect.objectContaining({step:"template filled"}),
+   expect.objectContaining({step:"export result",pngReady:true})
+ ]));
+ await expect(page.locator("#setupMatchdayLogoDebugCopy")).toBeVisible();
+ await expect(page.locator("#setupMatchdayLogoDebugDownload")).toBeVisible();
  await expect(page.locator("#setupMatchdayPreview")).toBeEnabled();
  await page.locator("#setupMatchdayPreview").click();
  const preview=page.getByRole("dialog",{name:"Matchday-Vorschau"});
@@ -117,7 +130,7 @@ test("Setup groups Matchday below game management and collapses subsequent setti
   await expect(card).not.toHaveAttribute("open","");
   await expect(card.locator(":scope > summary")).toHaveText(title);
  }
- await cards.nth(1).locator("summary").click();
+ await cards.nth(1).locator(":scope > summary").click();
  await expect(page.locator("#setupMatchdayPng")).toBeVisible();
  await cards.nth(3).locator(":scope > summary").click();
  await expect(page.locator("#knownRosterLogoInput")).toBeVisible();
