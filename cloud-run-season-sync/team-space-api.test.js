@@ -257,3 +257,23 @@ test("Team templates are versioned separately and readable with the team invitat
   assert.deepEqual(catalog.data.templates,{revision:2,kinds:["matchday","highlight"]});
   assert.deepEqual(catalog.data.games,[]);
 }));
+
+test("Team logos require trainer writes, support reader downloads and preserve other logos",()=>environment(async({call})=>{
+  const root="/spaces/"+SPACE_ID;
+  const created=(await call("POST","/spaces/v2",ADMIN,{authVersion:2,name:"TSV"})).data;
+  const logo={name:"TSV",teamId:"85814",clubId:"club1",aliases:[],image:"data:image/png;base64,AAAA"};
+  const other={...logo,name:"VfL",teamId:"85845",clubId:"club2"};
+  assert.equal((await call("GET",root+"/logos",created.readToken)).status,404);
+  assert.equal((await call("POST",root+"/publish-logos",created.readToken,{expectedRevision:0,logos:[logo]})).status,401);
+  assert.equal((await call("POST",root+"/publish-logos",created.trainerToken,{expectedRevision:0,logos:[{...logo,image:"https://example.org/logo"}]})).status,400);
+  const first=await call("POST",root+"/publish-logos",created.trainerToken,{expectedRevision:0,logos:[{...logo,players:[{name:"private"}]}]});
+  assert.equal(first.status,200);assert.equal(first.data.logos.count,1);
+  assert.equal((await call("POST",root+"/publish-logos",created.trainerToken,{expectedRevision:0,logos:[other]})).status,409);
+  const second=await call("POST",root+"/publish-logos",created.trainerToken,{expectedRevision:1,logos:[other]});
+  assert.equal(second.status,200);assert.equal(second.data.logos.count,2);
+  assert.equal((await call("GET",root+"/logos")).status,401);
+  const download=await call("GET",root+"/logos",created.readToken);
+  assert.equal(download.status,200);assert.deepEqual(download.data,[logo,other]);
+  assert.equal(download.headers.get("x-content-sha256"),createHash("sha256").update(download.raw).digest("hex"));
+  assert.deepEqual((await call("GET",root+"/catalog",created.readToken)).data.logos,{revision:2,count:2});
+}));
