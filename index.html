@@ -4394,25 +4394,57 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
   }
   // Season fixture import and "Offizielle Daten aktualisieren" share the same
   // non-destructive club-logo synchronisation. No player or goalkeeper changes.
-  async function syncOfficialSeasonClubLogos(games) {
+  function officialLogoDiagnostic(statusId,matchId){
+    const report={version:"official-logo-debug-1",time:new Date().toISOString(),matchId:String(matchId||""),proxyConfigured:!!storedProxyToken(),steps:[]};
+    const status=$(statusId);
+    let panel=$(statusId+"LogoDebug");
+    if(!panel){
+      panel=document.createElement("details");panel.id=statusId+"LogoDebug";
+      const summary=document.createElement("summary");summary.textContent="Diagnose offizielle Mannschaftsdaten";
+      const field=document.createElement("textarea");field.readOnly=true;field.rows=10;field.style.cssText="width:100%;font:12px monospace";field.setAttribute("aria-label","Diagnose offizielle Mannschaftsdaten");
+      const copy=document.createElement("button");copy.type="button";copy.className="btn";copy.textContent="Diagnose kopieren";
+      copy.onclick=async()=>{try{await navigator.clipboard.writeText(field.value);toast("Diagnose kopiert.");}catch{field.focus();field.select();}};
+      const download=document.createElement("button");download.type="button";download.className="btn";download.textContent="JSON herunterladen";
+      download.onclick=()=>downloadBlob(new Blob([field.value],{type:"application/json"}),"offizielle-logo-diagnose.json");
+      panel.append(summary,field,copy,download);status.after(panel);
+    }
+    const log=(step,fields={})=>{report.steps.push({step,...fields});panel.querySelector("textarea").value=JSON.stringify(report,null,2);};
+    log("start");return log;
+  }
+  function officialLogoInfo(info){
+    let logoUrl="";try{const u=new URL(info?.logoUrl);if(u.protocol==="https:")logoUrl=u.origin+u.pathname;}catch{}
+    return {teamId:String(info?.teamId||info?.handball360TeamId||""),clubId:String(info?.clubId||info?.handball360ClubId||""),logoUrl,logoUrlPresent:!!info?.logoUrl,imagePresent:!!info?.logoDataUrl,imageLength:typeof info?.logoDataUrl==="string"?info.logoDataUrl.length:0};
+  }
+  function officialLogoRawSummary(raw){
+    const meta=Array.isArray(raw?.match?.data)?raw.match.data[0]:Array.isArray(raw?.match)?raw.match[0]:null;
+    const describe=t=>({name:t?.name||"",id:String(t?.id||""),keys:Object.keys(t||{}),clubKeys:Object.keys(t?.club||{}),clubId:String(t?.club?.id||t?.club_id||""),logoFields:Object.keys(t||{}).filter(k=>/logo|image|crest|badge/i.test(k)),clubLogoFields:Object.keys(t?.club||{}).filter(k=>/logo|image|crest|badge/i.test(k))});
+    return {keys:Object.keys(raw||{}),matchKeys:Object.keys(meta||{}),home:describe(meta?.local),away:describe(meta?.visitor||meta?.away)};
+  }
+  function officialLogoError(error){return String(error?.message||error||"").replace(/https?:\/\/\S+/g,"[URL]").slice(0,300);}
+  async function syncOfficialSeasonClubLogos(games,log=()=>{}) {
     const result={downloaded:0,failed:[],updated:0};
     const cachedLogos=new Map();
     for(const game of games){
-      for(const entry of officialSeasonLogoEntries(game)){
+      const entries=officialSeasonLogoEntries(game);
+      log("season logo entries",{home:game.state?.home?.name,away:game.state?.away?.name,homeInfo:officialLogoInfo(game.state?.officialSource?.clubLogos?.home),awayInfo:officialLogoInfo(game.state?.officialSource?.clubLogos?.away),entries:entries.map(e=>({name:e.teamName,...officialLogoInfo(e)}))});
+      for(const entry of entries){
         try{
           const saved=await readRosterCollection(entry.teamName,entry.players);
           const original=saved||buildRosterRecord({
             id:rosterTeamKey(entry.teamName),teamName:entry.teamName,players:[]
           });
           const updated=mergeOfficialSeasonLogoRecord(original,entry);
+          log('roster selected',{name:entry.teamName,selected:saved?.teamName||null,before:officialLogoInfo(saved),merged:officialLogoInfo(updated)});
           if(!updated.logoDataUrl&&updated.logoUrl){
             if(!cachedLogos.has(updated.logoUrl)){
               cachedLogos.set(updated.logoUrl,(async()=>{
                 const response=await fetch(HANDBALL_NET_WORKER+"/logo?url="+encodeURIComponent(updated.logoUrl),{
                   headers:{Authorization:proxyBearerToken()}
                 });
+                log("logo response",{name:entry.teamName,status:response.status,contentType:response.headers.get("content-type")});
                 if(!response.ok)throw Error("Logo-Proxy HTTP "+response.status);
                 const blob=await response.blob();
+                log("logo blob",{name:entry.teamName,type:blob.type,size:blob.size});
                 if(!["image/png","image/jpeg","image/webp"].includes(blob.type)||blob.size>1024*1024)
                   throw Error("Logoformat oder Dateigröße nicht unterstützt");
                 return new Promise((resolve,reject)=>{
@@ -4429,6 +4461,7 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
               result.downloaded++;
             }else{
               const error=loaded?.error||"Ungültige Bilddaten";
+              log("logo failed",{name:entry.teamName,error:officialLogoError(error)});
               if(!result.failed.some(item=>item.startsWith(entry.teamName+":")))
                 result.failed.push(entry.teamName+": "+error);
             }
@@ -4436,8 +4469,10 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
           if(!saved||JSON.stringify(updated)!==JSON.stringify(saved)){
             await writeInternalRecord(INTERNAL_ROSTER_STORE,updated);
             result.updated++;
-          }
+            log("roster written",{name:entry.teamName,...officialLogoInfo(updated)});
+          }else log("roster unchanged",{name:entry.teamName,...officialLogoInfo(updated)});
         }catch(error){
+          log("roster failed",{name:entry.teamName,error:officialLogoError(error)});
           result.failed.push(entry.teamName+": "+(error?.message||String(error)));
         }
       }
@@ -4451,12 +4486,14 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
       (result.failed.length?" · Logos nicht verfügbar: "+result.failed.slice(0,2).join("; "):"");
   }
 
-  async function fetchSeasonH360Match(match){
+  async function fetchSeasonH360Match(match,log=()=>{}){
     const response=await fetch(HANDBALL_NET_WORKER+"/match/"+encodeURIComponent(match.id),{
       headers:{Authorization:proxyBearerToken(),Accept:"application/json"}
     });
+    log("match response",{status:response.status});
     const raw=await response.json();
     if(!response.ok)throw Error(raw?.error?.message||"HTTP "+response.status);
+    log("raw metadata",officialLogoRawSummary(raw));
     return buildHandball360SeasonGame(raw,match.id,seasonH360TeamId,match);
   }
   function manualSeasonLinkCandidates(match){
@@ -4475,14 +4512,16 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
     const index=seasonGames.findIndex(game=>seasonMatchIdentity(game)===String(match.id));
     if(index<0)return toast("Zugeordnetes Spiel nicht gefunden.");
     seasonH360SetBusy(true);
+    const log=officialLogoDiagnostic("seasonH360Status",match.id);
     try{
       $("seasonH360Status").textContent="Aktualisiere Match "+match.id+" …";
-      const fetched=await fetchSeasonH360Match(match);
+      const fetched=await fetchSeasonH360Match(match,log);
       seasonGames[index]=enrichSeasonGameFromOfficial(seasonGames[index],fetched);
       renderSeason();persistSeasonSoon();renderSeasonH360Preview();
-      const logos=await syncOfficialSeasonClubLogos([fetched]);
+      const logos=await syncOfficialSeasonClubLogos([fetched],log);
+      log("finished",{downloaded:logos.downloaded,updated:logos.updated,failedCount:logos.failed.length});
       $("seasonH360Status").textContent="Match "+match.id+" aktualisiert. Eigene Scouting-Daten wurden beibehalten."+seasonLogoStatus(logos);
-    }catch(error){$("seasonH360Status").textContent="Aktualisierung fehlgeschlagen: "+(error?.message||String(error))}
+    }catch(error){log("failed",{error:officialLogoError(error)});$("seasonH360Status").textContent="Aktualisierung fehlgeschlagen: "+(error?.message||String(error))}
     finally{seasonH360SetBusy(false)}
   }
   function renderSeasonH360Preview(){
@@ -8437,13 +8476,18 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
     const button=$("existingH360Enrich"),status=$("existingH360Status"),id=handballNetMatchId($("existingH360Url").value);
     if(!id){status.textContent="Bitte gültigen Handball360-Spiel-Link eingeben.";return}
     button.disabled=true;status.textContent="Spieldaten werden geladen …";
+    const log=officialLogoDiagnostic("existingH360Status",id);
     try{
       const response=await fetch(HANDBALL_NET_WORKER+"/match/"+encodeURIComponent(id),{headers:{Authorization:proxyBearerToken(),Accept:"application/json"}});
+      log("match response",{status:response.status});
       if(!response.ok)throw Error("Handball360 HTTP "+response.status);
-      const imported=hbPrepare(await response.json(),{fallbackMatchId:id});
-      const sides=mapOfficialSides(state,imported);
+      const raw=await response.json();log("raw metadata",officialLogoRawSummary(raw));
+      const imported=hbPrepare(raw,{fallbackMatchId:id});
+      log("parsed",{teams:imported.teams,home:officialLogoInfo(imported.clubLogos?.home),away:officialLogoInfo(imported.clubLogos?.away),localHome:state.home?.name,localAway:state.away?.name});
+      const sides=mapOfficialSides(state,imported);log("side mapping",sides);
       const chosen=await chooseH360Import(imported,sides);
-      if(!chosen){status.textContent="Abgebrochen.";return}
+      if(!chosen){log("cancelled");status.textContent="Abgebrochen.";return}
+      log("import options",{club:!!chosen.club,ids:!!chosen.ids,squad:!!chosen.squad,competition:!!chosen.competition});
       let count=0,added=0,enriched=0,conflicts=0,gamePlayers=0;
       for(const [current,official] of Object.entries(sides)){
         const team=state[current],logo=imported.clubLogos?.[official];
@@ -8451,6 +8495,7 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
         const saved=await readRosterCollection(team.name,team.players);
         const record=saved||buildRosterRecord({id:rosterTeamKey(team.name),teamName:team.name,players:[]});
         const updated={...record};
+        log("roster selected",{side:current,name:team.name,selected:saved?.teamName||null,before:officialLogoInfo(saved),official:officialLogoInfo(logo)});
         if(chosen.ids){
           const merged=mergeRosterCollection(record.players||[],incoming);
           updated.players=merged.players;updated.conflicts=[...(record.conflicts||[]),...merged.conflicts];
@@ -8464,15 +8509,16 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
             if(!record.logoDataUrl||record.logoUrl!==logo.logoUrl){
               try{
                 const logoResponse=await fetch(HANDBALL_NET_WORKER+"/logo?url="+encodeURIComponent(logo.logoUrl),{headers:{Authorization:proxyBearerToken()}});
+                log("logo response",{side:current,status:logoResponse.status,contentType:logoResponse.headers.get("content-type")});
                 if(!logoResponse.ok)throw Error("Logo HTTP "+logoResponse.status);
-                const blob=await logoResponse.blob();
+                const blob=await logoResponse.blob();log("logo blob",{side:current,type:blob.type,size:blob.size});
                 if(!["image/jpeg","image/png","image/webp"].includes(blob.type)||blob.size>1024*1024)throw Error("Ungültiger Logo-Typ");
                 updated.logoDataUrl=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error("Bild kann nicht gelesen werden"));reader.readAsDataURL(blob)});
-              }catch{updated.logoDataUrl=record.logoUrl===logo.logoUrl?record.logoDataUrl||"":""}
+              }catch(error){log("logo failed",{side:current,error:officialLogoError(error)});updated.logoDataUrl=record.logoUrl===logo.logoUrl?record.logoDataUrl||"":""}
             }
           }
         }
-        if(chosen.ids||chosen.club){await writeInternalRecord(INTERNAL_ROSTER_STORE,updated);count++}
+        if(chosen.ids||chosen.club){await writeInternalRecord(INTERNAL_ROSTER_STORE,updated);count++;log("roster written",{side:current,...officialLogoInfo(updated)});}else log("roster write skipped",{side:current});
         if(chosen.squad){
           const merged=mergeRosterCollection(team.players||[],incoming);
           team.players=merged.players;gamePlayers+=merged.added;
@@ -8483,8 +8529,8 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
       if(chosen.competition&&imported.competition)state.competition=imported.competition;
       if(chosen.competition||chosen.squad)update();
       status.textContent=count+" Mannschaftssammlungen aktualisiert · "+added+" Spieler ergänzt · "+enriched+" IDs zugeordnet · "+gamePlayers+" Spieler ins Spiel ergänzt · "+conflicts+" Konflikte"+(conflicts?" (in Mannschaftssammlung prüfen)":"")+". Ereignisse, Spielzeit und Video unverändert.";
-    }catch(error){status.textContent="Übernahme fehlgeschlagen: "+error.message}
-    finally{button.disabled=false}
+    }catch(error){log("failed",{error:officialLogoError(error)});status.textContent="Übernahme fehlgeschlagen: "+error.message}
+    finally{log("finished");button.disabled=false}
   };
   const HANDBALL_NET_WORKER="https://handball360-proxy-235703972531.europe-west1.run.app";
   // The proxy credential must never be committed to the PWA source or game files.
