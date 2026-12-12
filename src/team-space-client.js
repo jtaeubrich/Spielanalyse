@@ -105,6 +105,13 @@ export function downloadTeamSpaceGame(connection,gameId,options){
   if(!teamSpaceGameId(gameId))throw Error("Spielkennung ungültig.");
   return verifiedDownload(connection,"/games/"+gameId+"/download",options);
 }
+export function downloadTeamSpaceLogos(connection,options){
+  return verifiedDownload(connection,"/logos",options);
+}
+export async function publishTeamSpaceLogos(connection,logos,adminToken,expectedRevision){
+  const response=await request(connection,"/publish-logos",{method:"POST",adminToken,data:{expectedRevision,logos}});
+  return response.json();
+}
 export function downloadTeamSpaceTemplates(connection,options){
   return verifiedDownload(connection,"/templates",options);
 }
