@@ -54,7 +54,7 @@ function teamMetric(game,teamRole,metric){
   if(metric==="against")return {value:seasonTeamAggregate([game],teamRole==="own"?"opponent":"own").goals};
   if(metric==="assists")return {value:assists(events,team)};
   if(metric==="shotRate"){
-    const count=decidedShots(events,team);
+    const count=data.decidedShots;
     return {value:count?data.shotRate:null,numerator:data.goals,denominator:count,
       detail:data.goals+" Tore / "+count+" Würfe"};
   }
