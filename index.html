@@ -4397,7 +4397,7 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
   // Season fixture import and "Offizielle Daten aktualisieren" share the same
   // non-destructive club-logo synchronisation. No player or goalkeeper changes.
   function officialLogoDiagnostic(statusId,matchId){
-    const report={version:"official-logo-debug-2",time:new Date().toISOString(),matchId:String(matchId||""),proxyConfigured:!!storedProxyToken(),steps:[]};
+    const report={version:"official-logo-debug-3",time:new Date().toISOString(),matchId:String(matchId||""),proxyConfigured:!!storedProxyToken(),steps:[]};
     const status=$(statusId);
     let panel=$(statusId+"LogoDebug");
     if(!panel){
@@ -8567,7 +8567,7 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
         detail=[clean(error.code),clean(error.message)].filter(Boolean).join(": ");
         const d=error.diagnostic;
         const safeException=e=>({name:clean(e?.name),message:clean(e?.message),causeCode:clean(e?.causeCode),causeMessage:clean(e?.causeMessage),causes:Array.isArray(e?.causes)?e.causes.slice(0,5).map(c=>({code:clean(c?.code),message:clean(c?.message)})):[]});
-        log("proxy technical error",{code:clean(error.code),message:clean(error.message),diagnostic:d?{version:clean(d.version),phase:clean(d.phase),attempts:d.attempts,redirectCount:d.redirectCount,upstreamStatus:d.upstreamStatus,aborted:!!d.aborted,exception:d.exception?safeException(d.exception):null,trace:Array.isArray(d.trace)?d.trace.slice(0,10).map(t=>({attempt:t.attempt,status:t.status,phase:clean(t.phase),...safeException(t)})):[]}:null});
+        log("proxy technical error",{code:clean(error.code),message:clean(error.message),diagnostic:d?{version:clean(d.version),phase:clean(d.phase),attempts:d.attempts,redirectCount:d.redirectCount,upstreamStatus:d.upstreamStatus,aborted:!!d.aborted,dns:d.dns?{timeout:!!d.dns.timeout,ipv4:d.dns.ipv4?{count:d.dns.ipv4.count,error:clean(d.dns.ipv4.error)}:null,ipv6:d.dns.ipv6?{count:d.dns.ipv6.count,error:clean(d.dns.ipv6.error)}:null}:null,exception:d.exception?safeException(d.exception):null,trace:Array.isArray(d.trace)?d.trace.slice(0,10).map(t=>({attempt:t.attempt,transport:clean(t.transport),status:t.status,phase:clean(t.phase),...safeException(t)})):[]}:null});
       }catch{log("proxy error body unavailable");}
       throw Error("Logo HTTP "+response.status+(detail?" · "+detail:""));
     }
