@@ -86,6 +86,8 @@ export function seasonTeamAggregate(games = [], role = "own") {
 
   return {
     goals,
+    against,
+    decidedShots: decided,
     misses,
     shotRate: percentage(goals, decided),
     attackEff: percentage(goals, decided + errors),
