@@ -1,55 +1,37 @@
-import { percentage, playerMetrics, trackedPlayerIds } from "./analysis-core.js";
+import { percentage, playerMetrics, trackedPlayerIds, attackingTeamOf, teamMetrics, SHOT_EVENT_TYPES } from "./analysis-core.js";
 import { HANDBALL_ID_FIELDS, normalizeHandballNetId } from "./roster.js";
 
-const SHOT_TYPES = ["shot", "goal", "save", "miss", "block"];
+const SHOT_TYPES = SHOT_EVENT_TYPES;
+
+function gamePlayerLookup(game) {
+  const players = new Map();
+  for (const team of ["home", "away"]) for (const player of game?.state?.[team]?.players || [])
+    players.set(String(player.id), {...player, team});
+  return id => players.get(String(id)) || null;
+}
 
 export function seasonGameSummary(game) {
   const events = game?.state?.events || [];
   const own = game?.ownTeam;
-  const opponent = game?.opponentTeam;
-
-  const ownShots = events.filter(
-    (event) => event.team === own && SHOT_TYPES.includes(event.type)
-  );
-  const opponentShots = events.filter(
-    (event) => event.team === opponent && SHOT_TYPES.includes(event.type)
-  );
-
-  const goals = events.filter(
-    (event) => event.team === own && event.type === "goal"
-  ).length;
-  const against = events.filter(
-    (event) => event.team === opponent && event.type === "goal"
-  ).length;
-  const saves = events.filter(
-    (event) => event.team === opponent && event.type === "save"
-  ).length;
-  const errors = events.filter(
-    (event) => event.team === own && event.type === "error"
-  ).length;
-
+  const opponent = game?.opponentTeam || (own === "home" ? "away" : "home");
+  const getPlayer = gamePlayerLookup(game);
+  const ownShots = events.filter(event => SHOT_TYPES.includes(event.type) && attackingTeamOf(event,getPlayer) === own);
+  const opponentShots = events.filter(event => SHOT_TYPES.includes(event.type) && attackingTeamOf(event,getPlayer) === opponent);
+  const metrics = teamMetrics(events,own,getPlayer);
   return {
-    goals,
-    against,
+    goals: metrics.goals,
+    against: opponentShots.filter(event => event.type === "goal").length,
     ownShots: ownShots.length,
     oppShots: opponentShots.length,
-    saves,
-    errors,
-    shotPct: ownShots.length ? (goals / ownShots.length) * 100 : 0,
-    savePct: saves + against ? (saves / (saves + against)) * 100 : 0
+    saves: metrics.saves,
+    errors: metrics.errors,
+    shotPct: metrics.shotRate,
+    savePct: metrics.saveRate
   };
 }
 
-export function seasonAttackTeam(event) {
-  if (!event) return null;
-  if (event.type === "save" || event.type === "block") {
-    return event.team === "home"
-      ? "away"
-      : event.team === "away"
-        ? "home"
-        : null;
-  }
-  return event.team ?? null;
+export function seasonAttackTeam(event, getPlayer = () => null) {
+  return attackingTeamOf(event,getPlayer);
 }
 
 export function seasonTeamAggregate(games = [], role = "own") {
@@ -68,10 +50,11 @@ export function seasonTeamAggregate(games = [], role = "own") {
     const opponent = team === "home" ? "away" : "home";
     const events = game?.state?.events || [];
 
+    const getPlayer = gamePlayerLookup(game);
     const teamShots = events.filter(
       (event) =>
         SHOT_TYPES.includes(event.type) &&
-        seasonAttackTeam(event) === team
+        seasonAttackTeam(event, getPlayer) === team
     );
 
     decided += teamShots.filter((event) => event.type !== "shot").length;
@@ -517,7 +500,7 @@ export function filterSeasonShots(
     for (const event of game?.state?.events || []) {
       if (!SHOT_TYPES.includes(event?.type)) continue;
 
-      const attackTeam = seasonAttackTeam(event);
+      const attackTeam = seasonAttackTeam(event, gamePlayerLookup(game));
       const wanted =
         role === "own"
           ? game.ownTeam
