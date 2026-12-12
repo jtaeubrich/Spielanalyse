@@ -1,4 +1,7 @@
 import express from "express";
+import { request as httpsRequest } from "node:https";
+import { resolve4, resolve6 } from "node:dns/promises";
+import { Readable } from "node:stream";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { fetchHandball360TeamSchedule, validateTeamScheduleRequest } from "./schedule.js";
 import { validateNuLigaUrl, fetchNuLigaHtml } from "./nuliga-fetch.js";
@@ -133,6 +136,29 @@ function normalizeLogoUrl(value) {
   }
   return url.href;
 }
+// Keep the original HTTPS hostname for SNI and certificate validation.
+function fetchLogoIPv4(url,headers,signal){
+  return new Promise((resolve,reject)=>{
+    const req=httpsRequest(url,{method:"GET",headers,family:4,autoSelectFamily:false,signal,agent:false},response=>{
+      const body=Readable.toWeb(response);
+      resolve({status:response.statusCode,ok:response.statusCode>=200&&response.statusCode<300,
+        headers:{get:name=>{const value=response.headers[name.toLowerCase()];return Array.isArray(value)?value.join(", "):value??null;}},body});
+    });
+    req.on("error",reject);
+    req.end();
+  });
+}
+async function logoDnsSummary(host,signal){
+  const check=async resolver=>{
+    try{const addresses=await resolver(host);return {count:addresses.length};}
+    catch(error){return {count:0,error:String(error?.code||error?.name||"UNKNOWN").slice(0,80)};}
+  };
+  let timer;
+  try{return await Promise.race([
+    Promise.all([check(resolve4),check(resolve6)]).then(([ipv4,ipv6])=>({ipv4,ipv6})),
+    new Promise(resolve=>{timer=setTimeout(()=>resolve({timeout:true}),1500);})
+  ]);}finally{clearTimeout(timer);}
+}
 async function sendLogo(req,res) {
   requireAuthorization(req);
   const url=normalizeLogoUrl(req.query.url);
@@ -140,6 +166,7 @@ async function sendLogo(req,res) {
   const timeout=setTimeout(()=>controller.abort(),TIMEOUT_MS);
   let phase="connect",attempts=0,redirectCount=0,upstreamStatus=null;
   const trace=[];
+  let dns=null;
   const describe=error=>{
     const clean=value=>String(value||"").replace(/https?:\/\/\S+/g,"[URL]").replace(/Bearer\s+\S+/gi,"[redacted]").slice(0,240);
     const cause=error?.cause;
@@ -147,11 +174,18 @@ async function sendLogo(req,res) {
   };
   try {
     let upstream,current=url;
+    const headers={Accept:"image/jpeg,image/png,image/webp",Referer:"https://handball360.isquad.de/","User-Agent":"Spielanalyse/2.0"};
     for(let attempt=0,redirects=0;;){
       attempts++;phase="connect";
-      try{upstream=await fetch(current,{signal:controller.signal,redirect:"manual",headers:{Accept:"image/jpeg,image/png,image/webp",Referer:"https://handball360.isquad.de/","User-Agent":"Spielanalyse/2.0"}});}
-      catch(error){trace.push({attempt:attempts,phase,...describe(error)});if(controller.signal.aborted||attempt++>=1)throw error;continue;}
-      upstreamStatus=upstream.status;trace.push({attempt:attempts,status:upstream.status});
+      const transport=attempt===0?"default":"ipv4";
+      if(transport==="ipv4"&&!dns)dns=await logoDnsSummary(new URL(current).hostname,controller.signal);
+      try{
+        upstream=transport==="ipv4"
+          ?await fetchLogoIPv4(current,headers,AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]))
+          :await fetch(current,{signal:controller.signal,redirect:"manual",headers});
+      }
+      catch(error){trace.push({attempt:attempts,transport,phase,...describe(error)});if(controller.signal.aborted||attempt++>=1)throw error;continue;}
+      upstreamStatus=upstream.status;trace.push({attempt:attempts,transport,status:upstream.status});
       if([301,302,303,307,308].includes(upstream.status)){
         phase="redirect";redirectCount++;
         const location=upstream.headers.get("location");
@@ -176,7 +210,7 @@ async function sendLogo(req,res) {
     res.set({"Content-Type":type,"Cache-Control":"public, max-age=3600","X-Content-Type-Options":"nosniff"});
     return res.send(Buffer.concat(chunks));
   }catch(error){
-    const diagnostic={version:"proxy-logo-debug-2",phase,attempts,redirectCount,upstreamStatus,aborted:controller.signal.aborted,trace};
+    const diagnostic={version:"proxy-logo-debug-3",phase,attempts,redirectCount,upstreamStatus,aborted:controller.signal.aborted,dns,trace};
     if(error instanceof ApiError){error.details={...error.details,diagnostic};throw error;}
     diagnostic.exception=describe(error);
     throw new ApiError(controller.signal.aborted?504:502,"LOGO_FETCH_FAILED","Logo konnte nicht abgerufen werden.",{diagnostic});
