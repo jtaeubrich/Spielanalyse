@@ -2055,6 +2055,7 @@ body.phone-match-layout.video-workflow-layout #matchTab #matchNearbyEvents{
     <p class="editor-help" id="setupMatchdayTemplateStatus" role="status">○ Keine Vorlage gespeichert</p>
     <div class="export-actions"><button class="btn primary" id="setupMatchdayPng" type="button">Matchday-PNG erstellen</button><button class="btn" id="setupMatchdayDownload" type="button" disabled>PNG herunterladen</button></div>
     <p class="editor-help" id="setupMatchdayExportStatus" role="status"></p>
+    <details id="setupMatchdayLogoDebug" hidden><summary>Logo-Diagnose</summary><textarea id="setupMatchdayLogoDebugText" readonly rows="10" aria-label="Logo-Diagnose" style="width:100%;font-family:monospace;font-size:12px"></textarea><button type="button" class="btn" id="setupMatchdayLogoDebugCopy">Diagnose kopieren</button><button type="button" class="btn" id="setupMatchdayLogoDebugDownload">JSON herunterladen</button></details>
     <button class="btn" id="setupMatchdayPreview" type="button" disabled>Vorschau anzeigen</button>
       </details>
       <details class="panel setup-card" id="setupRosterPanel">
@@ -10099,7 +10100,7 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
     try{await navigator.clipboard.writeText(prompt);toast("KI-Prompt kopiert.")}catch{downloadBlob(new Blob([prompt],{type:"text/plain"}),"instagram-ki-prompt.txt")}
   };
   $("instagramTemplatePreview").onclick=()=>{const host=$("instagramTemplatePreviewHost"),frame=$("instagramTemplateFrame");if(host.style.display!=="none"){host.style.display="none";return}const current=state.events[activeVideoEventIndex];frame.srcdoc=importedInstagramTemplates[$("instagramTemplateKind").value]||instagramTemplate({kind:$("instagramTemplateKind").value,home:state.home.name,away:state.away.name,homeLogo:teamLogoFor(knownRosterRecords,state.home),awayLogo:teamLogoFor(knownRosterRecords,state.away),score:current?instagramScoreAt(current):score().join(" : "),gameTime:current?.displayTime||"",player:current?eventDescription(current).main:"",eventType:current?eventDescription(current).title:"",comment:current?eventAnnotation(current)?.comment||"":"",background:$("instagramBgColor").value});host.style.display="block";frame.onload=()=>{try{frame.contentDocument.documentElement.style.zoom=String(frame.clientWidth/1080)}catch{}}};
-  async function ensureInstagramLogos() {
+  async function ensureInstagramLogos(debug=null) {
     const warnings=[], logos={home:"",away:""};
     const game=state;
     await refreshKnownRosterOptions();
@@ -10109,6 +10110,11 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
     const id=value=>String(value||"").trim();
     const matchId=id(game.officialSource?.matchId||game.officialData?.matchId)||handballNetMatchId(game.officialSource?.matchUrl||"");
     const official={};
+    const safeUrl=value=>{try{const u=new URL(value);return u.protocol==="https:"?u.origin+u.pathname:"";}catch{return ""}};
+    const infoSummary=info=>({teamId:id(info?.teamId),clubId:id(info?.clubId),logoUrl:safeUrl(info?.logoUrl)});
+    const recordSummary=r=>({name:r?.teamName||"",teamId:id(r?.handball360TeamId),clubId:id(r?.handball360ClubId),logoUrl:safeUrl(r?.logoUrl),imagePresent:!!r?.logoDataUrl,imageAccepted:valid(r?.logoDataUrl),imageLength:typeof r?.logoDataUrl==="string"?r.logoDataUrl.length:0});
+    const log=(step,fields={})=>{if(debug)debug.steps.push({step,...fields});};
+    log("input",{matchId,storedMatchId:id(game.officialSource?.matchId),payloadMatchId:id(game.officialData?.matchId),hasPayload:!!game.officialData?.payload,proxyConfigured:!!storedProxyToken(),seasonGames:seasonGames.length,rosterCount:records.length,home:game.home?.name||"",away:game.away?.name||""});
     function addOfficial(source){
       if(!source)return;
       for(const side of ["home","away"]){
@@ -10122,7 +10128,8 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
       addOfficial(Object.fromEntries(Object.entries(sides).map(([side,key])=>[side,prepared.clubLogos?.[key]])));
     }
     addOfficial(game.officialSource?.clubLogos);
-    try{if(game.officialData?.payload)addPrepared(hbPrepare(game.officialData.payload,{fallbackMatchId:matchId}));}catch{}
+    log("stored official",{home:infoSummary(official.home),away:infoSummary(official.away)});
+    try{if(game.officialData?.payload){addPrepared(hbPrepare(game.officialData.payload,{fallbackMatchId:matchId}));log("payload mapped",{home:infoSummary(official.home),away:infoSummary(official.away)});}}catch{log("payload mapping failed");}
     for(const entry of seasonGames){
       const other=entry.state;
       if(!other)continue;
@@ -10145,6 +10152,7 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
       const fallback=matched&&(!info.teamId||!matched.handball360TeamId||id(info.teamId)===id(matched.handball360TeamId))?matched:null;
       return {team,info,record:sameTeam[0]||sameName[0]||fallback, sources:[...new Set([...sameTeam,...sameName,...(fallback?[fallback]:[]),...sameClub])]};
     }
+    log("after season lookup",{home:infoSummary(official.home),away:infoSummary(official.away)});
     if(matchId&&["home","away"].some(side=>{
       const c=candidates(side);
       return !c.sources.some(r=>valid(r.logoDataUrl))&&!c.info.logoUrl;
@@ -10152,29 +10160,36 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
       try{
         const response=await fetch(HANDBALL_NET_WORKER+"/match/"+encodeURIComponent(matchId),{headers:{Authorization:proxyBearerToken(),Accept:"application/json"}});
         if(!response.ok)throw Error("HTTP "+response.status);
+        log("match response",{status:response.status});
         const prepared=hbPrepare(await response.json(),{fallbackMatchId:matchId});
+        log("match parsed",{home:prepared.teams?.home,away:prepared.teams?.away,homeLogo:infoSummary(prepared.clubLogos?.home),awayLogo:infoSummary(prepared.clubLogos?.away)});
         if(id(prepared.matchId)!==id(matchId))throw Error("Match-ID stimmt nicht überein");
         addPrepared(prepared);
-      }catch(error){warnings.push("Offizielle Logo-Daten konnten nicht ergänzt werden: "+error.message);}
+      }catch(error){log("match fetch or mapping failed",{error: String(error.message||"").replace(/https?:\/\/\S+/g,"[URL]")});warnings.push("Offizielle Logo-Daten konnten nicht ergänzt werden: "+error.message);}
+    }else{log("match fetch skipped",{reason:matchId?"local logo or URL available":"missing match ID"});
     }
     for(const side of ["home","away"]){
       const {team,info,record,sources}=candidates(side);
       let logoDataUrl=sources.find(r=>valid(r.logoDataUrl))?.logoDataUrl||"";
       let logoUrl="";
       const urls=[...new Set([info.logoUrl,...sources.map(r=>r.logoUrl)].filter(url=>typeof url==="string"&&/^https:\/\//i.test(url)))];
+      log("candidates",{side,team:team?.name||"",official:infoSummary(info),selected:record?recordSummary(record):null,sources:sources.map(recordSummary),urls:urls.map(safeUrl),relatedRecords:records.filter(r=>norm(r.teamName).includes(norm(team?.name).split(" ").filter(Boolean).slice(0,2).join(" "))&&norm(team?.name)).slice(0,15).map(recordSummary)});
       let failure="";
       if(!logoDataUrl)for(const url of urls){
         try{
           const response=await fetch(HANDBALL_NET_WORKER+"/logo?url="+encodeURIComponent(url),{headers:{Authorization:proxyBearerToken()}});
+          log("logo response",{side,url:safeUrl(url),status:response.status,contentType:response.headers.get("content-type")});
           if(!response.ok)throw Error("HTTP "+response.status);
           const blob=await response.blob();
+          log("logo blob",{side,type:blob.type,size:blob.size});
           if(!["image/png","image/jpeg","image/webp"].includes(blob.type)||blob.size>1024*1024)throw Error("Logoformat oder Dateigröße nicht unterstützt");
           logoDataUrl=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error("Logo konnte nicht gelesen werden"));reader.readAsDataURL(blob)});
           if(!valid(logoDataUrl))throw Error("Ungültige Bilddaten");
           logoUrl=url;break;
-        }catch(error){failure=error.message;logoDataUrl="";}
+        }catch(error){failure=error.message;log("logo fetch failed",{side,error:String(failure||"").replace(/https?:\/\/\S+/g,"[URL]")});logoDataUrl="";}
       }
       logos[side]=logoDataUrl;
+      log("resolved",{side,accepted:valid(logoDataUrl),imageLength:logoDataUrl.length,source:logoUrl?safeUrl(logoUrl):logoDataUrl?"local record":"none"});
       if(!logoDataUrl){warnings.push((team?.name||side)+": "+(failure||"Keine Logo-Quelle gefunden"));continue;}
       if(!team?.name)continue;
       try{
@@ -10188,6 +10203,20 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
     return {warnings,logos};
   }
   let readyMatchdayPng=null;
+  let matchdayLogoDebug=null;
+  function showMatchdayLogoDebug(){
+    if(!matchdayLogoDebug)return;
+    $("setupMatchdayLogoDebug").hidden=false;
+    $("setupMatchdayLogoDebugText").value=JSON.stringify(matchdayLogoDebug,null,2);
+  }
+  $("setupMatchdayLogoDebugCopy").onclick=async()=>{
+    const field=$("setupMatchdayLogoDebugText");
+    try{await navigator.clipboard.writeText(field.value);toast("Logo-Diagnose kopiert.");}
+    catch{field.focus();field.select();toast("Diagnose markiert. Bitte manuell kopieren.");}
+  };
+  $("setupMatchdayLogoDebugDownload").onclick=()=>{
+    if(matchdayLogoDebug)downloadBlob(new Blob([JSON.stringify(matchdayLogoDebug,null,2)],{type:"application/json"}),"matchday-logo-diagnose.json");
+  };
   $("setupMatchdayDownload").onclick=()=>{if(readyMatchdayPng)downloadBlob(readyMatchdayPng,safeFileBase()+"_matchday.png");};
   $("setupMatchdayPreview").onclick=()=>{
     if(!readyMatchdayPng)return;
@@ -10222,19 +10251,27 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
     if(exportBusy){status.textContent="Ein Export läuft bereits.";return;}
     const button=$("setupMatchdayPng");button.disabled=true;readyMatchdayPng=null;$("setupMatchdayDownload").disabled=true;$("setupMatchdayPreview").disabled=true;
     status.textContent="Matchday-PNG wird erzeugt …";
+    matchdayLogoDebug={version:"logo-debug-1",time:new Date().toISOString(),steps:[]};
+    showMatchdayLogoDebug();
     try{
-      const {warnings:logoWarnings,logos:resolvedLogos}=await ensureInstagramLogos();
+      const {warnings:logoWarnings,logos:resolvedLogos}=await ensureInstagramLogos(matchdayLogoDebug);
       let blob;
       if(importedInstagramTemplates.matchday){
         const html=fillInstagramHtml(importedInstagramTemplates.matchday,"matchday",{...matchdayMetadata(),competition:state.competition??state.officialSource?.competition??"Freundschaftsspiel",home:state.home?.name||"Heim",away:state.away?.name||"Gast",homeLogo:resolvedLogos.home,awayLogo:resolvedLogos.away});
+        const doc=new DOMParser().parseFromString(html,"text/html");
+        matchdayLogoDebug.steps.push({step:"template filled",fields:["homeLogo","awayLogo"].map(field=>{
+          const nodes=doc.querySelectorAll('[data-field="'+field+'"]'),node=nodes[0],image=node?.querySelector("img");
+          return {field,count:nodes.length,tag:node?.tagName||"",image:!!image,imageLength:image?.getAttribute("src")?.length||0,placeholder:node?.textContent?.trim()==="LOGO"};
+        })});
         blob=await rasterizeInstagramHtml(html);
       }else{
+        matchdayLogoDebug.steps.push({step:"default canvas template (no logo fields)"});
         blob=await instagramCard("MATCHDAY",{color:"#07131b"});
       }
       readyMatchdayPng=blob;$("setupMatchdayDownload").disabled=false;$("setupMatchdayPreview").disabled=false;
       state.preflight.matchdayFingerprint=preflightMatchdayFingerprint();update();status.textContent="✓ Matchday-PNG bereit (1080 × 1350). Jetzt „PNG herunterladen“ wählen."+(logoWarnings.length?" Hinweis: "+logoWarnings.join(" "):"");
-    }catch(error){status.textContent="Export fehlgeschlagen: "+(error?.message||"Unbekannter Fehler");}
-    finally{button.disabled=false;}
+    }catch(error){matchdayLogoDebug.steps.push({step:"export failed",error:String(error?.message||"").replace(/https?:\/\/\S+/g,"[URL]")});status.textContent="Export fehlgeschlagen: "+(error?.message||"Unbekannter Fehler");}
+    finally{matchdayLogoDebug.steps.push({step:"export result",pngReady:!!readyMatchdayPng});showMatchdayLogoDebug();button.disabled=false;}
   };
   let readyInstagramZip=null;
   function setInstagramZipReady(value){readyInstagramZip=value;for(const id of ["instagramZipShare","instagramZipDownload"])$(id).disabled=!value;}
