@@ -195,6 +195,10 @@ export function createTrainerAuthClient(api,{
         ...(fileName?{fileName}:{})}
     });
   }
+  async function publishLogos(spaceId,logos,expectedRevision){
+    if(!validSeasonCloudId(spaceId))throw Error("Team-Space-ID ungültig.");
+    return call("/spaces/"+spaceId+"/publish-logos",{teamSpace:true,method:"POST",data:{expectedRevision,logos}});
+  }
   async function publishTemplates(spaceId,templates,expectedRevision){
     if(!validSeasonCloudId(spaceId))throw Error("Team-Space-ID ungültig.");
     return call("/spaces/"+spaceId+"/publish-templates",{
@@ -205,7 +209,7 @@ export function createTrainerAuthClient(api,{
   // responses keep the download checksum and revision headers intact.
   async function fetchTeamSpaceResource(spaceId,suffix){
     if(!validSeasonCloudId(spaceId)||
-      !(suffix==="/catalog"||suffix==="/templates"||
+      !(suffix==="/catalog"||suffix==="/templates"||suffix==="/logos"||
         /^\/seasons\/[0-9a-f-]{36}\/download$/i.test(suffix)||
         /^\/games\/sg-[a-z0-9_-]{1,80}\/download$/i.test(suffix)))
       throw Error("Team-Space-Ressource ungültig.");
@@ -233,7 +237,7 @@ export function createTrainerAuthClient(api,{
   }
   return {getConfig,signup,login,logout,requestVerification,resetPassword,
     refresh,me,register,claimFirstAdmin,listSpaces,createSpace,createSeason,catalog,
-    listUsers,setApproval,issuePublisherKey,publishSeason,publishGame,publishTemplates,
+    listUsers,setApproval,issuePublisherKey,publishSeason,publishGame,publishTemplates,publishLogos,
     fetchTeamSpaceResource,linkSpace,
     hasSession:()=>Boolean(refreshToken),
     rememberDevice:()=>rememberDevice,setRememberDevice,api:endpoint};
