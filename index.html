@@ -2088,7 +2088,16 @@ body.phone-match-layout.video-workflow-layout #matchTab #matchNearbyEvents{
           <button class="btn" id="renameKnownRoster" type="button">Gespeicherte Mannschaft umbenennen</button>
           <button class="btn danger" id="deleteKnownRoster" type="button">Aus Sammlung löschen</button>
         </div>
-        <label class="field">Mannschaftslogo (PNG/JPG/WebP) <input id="knownRosterLogoInput" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <label class="field">Mannschaftslogo aus Datei (PNG/JPG/WebP) <input id="knownRosterLogoInput" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <div class="season-tools"><button class="btn" type="button" id="knownRosterLogoOpen" disabled>Offizielles Logo öffnen</button><button class="btn" type="button" id="knownRosterLogoPaste" disabled>Logo aus Zwischenablage übernehmen</button></div>
+        <p id="knownRosterLogoStatus" class="number-help" role="status" aria-live="polite"></p>
+        <img id="knownRosterLogoPreview" alt="Gespeichertes Mannschaftslogo" hidden style="width:80px;height:80px;object-fit:contain;background:white;border-radius:8px">
+        <details id="knownRosterLogoOverview"><summary>Vereinslogo-Übersicht</summary>
+          <p id="knownRosterLogoSummary" class="number-help"></p>
+          <div class="season-tools"><button class="btn" type="button" id="knownRosterLogoMissing">Fehlende Logos abrufen</button><button class="btn" type="button" id="knownRosterLogoCancel" hidden>Abbrechen</button></div>
+          <p id="knownRosterLogoBatchStatus" class="number-help" role="status" aria-live="polite"></p>
+          <div id="knownRosterLogoList" class="home-list"></div>
+        </details>
         <p class="number-help" id="rosterCollectionStatus">Die H360-ID wird beim Abgleich bevorzugt und bleibt als stabile Spieler-ID erhalten.</p>
         <details><summary>Sammlung als JSON übertragen</summary>
           <div class="roster-tools"><button class="btn" id="exportKnownTeams" type="button">Mannschaftssammlung exportieren</button><label class="btn" for="importKnownTeams">Mannschaftssammlung importieren</label><input id="importKnownTeams" type="file" accept=".json,application/json" hidden></div>
@@ -8279,6 +8288,12 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
   let knownRosterRecords=[];
   function renderKnownRosterDetails(){
     const record=selectedKnownRoster(),host=$("knownRosterDetails");if(!host)return;
+    const logo=record&&effectiveKnownLogo(record,knownRosterRecords);
+    const preview=$("knownRosterLogoPreview");
+    preview.hidden=!logo;if(logo)preview.src=logo;else preview.removeAttribute("src");
+    $("knownRosterLogoOpen").disabled=!officialRosterLogoUrl(record?.logoUrl);
+    $("knownRosterLogoPaste").disabled=!record;
+    $("knownRosterLogoStatus").textContent=record?(logo?(validKnownLogo(record.logoDataUrl)?"Logo gespeichert.":"Logo eines anderen Teams desselben Vereins verfügbar."):(record.logoUrl?"Logo fehlt · offizielle Bildadresse vorhanden.":"Logo und offizielle Bildadresse fehlen.")):"";
     if(!record){host.textContent="Noch keine bekannte Mannschaft ausgewählt.";return}
     const stats=teamRosterStats(record),updated=record.updatedAt?new Date(record.updatedAt).toLocaleString("de-DE"):"unbekannt";
     host.textContent=`${stats.players} Spieler · ${stats.h360} mit H360-ID · ${stats.keepers} TW · ${stats.conflicts} Konflikt(e) · zuletzt aktualisiert: ${updated}`;
@@ -8294,9 +8309,101 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
       select.add(new Option(`${record.teamName||"Mannschaft"} · ${stats.players} Spieler · ${stats.h360} H360-ID${stats.conflicts?` · ${stats.conflicts} Konflikt(e)`:""}`,record.id))
     }
     select.value=[...select.options].some(option=>option.value===old)?old:"";
-    renderKnownRosterDetails();
+    renderKnownRosterDetails();renderKnownLogoOverview();
   }
-  $("knownRosterLogoInput").onchange=async input=>{const file=input.target.files?.[0],record=selectedKnownRoster();input.target.value="";if(!record)return toast("Bitte zuerst eine bekannte Mannschaft auswählen.");if(!file)return;if(!["image/png","image/jpeg","image/webp"].includes(file.type))return toast("PNG, JPEG oder WebP verwenden.");if(file.size>1024*1024)return toast("Logo ist zu groß (maximal 1 MB).");const url=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error("Logo konnte nicht gelesen werden."));reader.readAsDataURL(file)});const updated={...record,logoDataUrl:url};await writeInternalRecord(INTERNAL_ROSTER_STORE,updated);await refreshKnownRosterOptions();$("knownRosterSelect").value=record.id;renderKnownRosterDetails();toast("Mannschaftslogo gespeichert.")};
+  function validKnownLogo(value){return typeof value==="string"&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(value)&&value.length<=1400000;}
+  function officialRosterLogoUrl(value){
+    try{const u=new URL(value);return u.protocol==="https:"&&u.hostname==="handball360.isquad.de"&&!u.port&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/images\/afiliacion_clubs\/[0-9]+\/square_[a-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(u.pathname)?u.href:"";}catch{return "";}
+  }
+  function effectiveKnownLogo(record,records){
+    if(validKnownLogo(record?.logoDataUrl))return record.logoDataUrl;
+    const club=String(record?.handball360ClubId||"").trim();
+    return club?records.find(r=>String(r.handball360ClubId||"").trim()===club&&validKnownLogo(r.logoDataUrl))?.logoDataUrl||"":"";
+  }
+  function renderKnownLogoOverview(){
+    const host=$("knownRosterLogoList");if(!host)return;
+    const records=knownRosterRecords;
+    const count=records.filter(r=>effectiveKnownLogo(r,records)).length;
+    $("knownRosterLogoSummary").textContent=count+" von "+records.length+" Mannschaften mit Logo · "+(records.length-count)+" fehlen.";
+    host.replaceChildren();
+    for(const record of records){
+      const row=document.createElement("div");row.style.cssText="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #8884";
+      const logo=effectiveKnownLogo(record,records);
+      if(logo){const img=document.createElement("img");img.src=logo;img.alt="";img.style.cssText="width:40px;height:40px;object-fit:contain;background:white;border-radius:4px";row.append(img);}
+      const label=document.createElement("span");label.style.flex="1";label.textContent=(record.teamName||"Mannschaft")+" · "+(logo?"Logo vorhanden":officialRosterLogoUrl(record.logoUrl)?"Logo fehlt":"Bildadresse fehlt");row.append(label);
+      const select=document.createElement("button");select.type="button";select.className="btn";select.textContent="Auswählen";select.onclick=()=>{$("knownRosterSelect").value=record.id;renderKnownRosterDetails();$("knownRosterSelect").scrollIntoView({block:"center"});};row.append(select);
+      const url=officialRosterLogoUrl(record.logoUrl);
+      if(url&&!logo){const link=document.createElement("a");link.className="btn";link.href=url;link.target="_blank";link.rel="noopener noreferrer";link.textContent="Öffnen";row.append(link);}
+      host.append(row);
+    }
+    $("knownRosterLogoMissing").disabled=knownLogoBatchBusy||!records.some(r=>!validKnownLogo(r.logoDataUrl)&&(effectiveKnownLogo(r,records)||officialRosterLogoUrl(r.logoUrl)));
+  }
+  async function knownLogoFromBlob(blob){
+    if(!["image/png","image/jpeg","image/webp"].includes(blob?.type))throw Error("PNG, JPEG oder WebP verwenden.");
+    if(!blob.size||blob.size>1024*1024)throw Error("Logo muss zwischen 1 Byte und 1 MB groß sein.");
+    const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error("Logo konnte nicht gelesen werden."));reader.readAsDataURL(blob);});
+    if(!validKnownLogo(data))throw Error("Ungültige Bilddaten.");
+    await new Promise((resolve,reject)=>{const image=new Image();image.onload=()=>resolve();image.onerror=()=>reject(Error("Bilddatei ist beschädigt."));image.src=data;});
+    return data;
+  }
+  async function saveManualKnownLogo(record,blob){
+    const data=await knownLogoFromBlob(blob);
+    const records=await listInternalRecords(INTERNAL_ROSTER_STORE),latest=records.find(r=>r.id===record.id);
+    if(!latest)throw Error("Mannschaft nicht mehr vorhanden.");
+    const updated={...latest,logoDataUrl:data};delete updated.teamSpaceLogoSource;
+    await writeInternalRecord(INTERNAL_ROSTER_STORE,updated);
+    await refreshKnownRosterOptions();$("knownRosterSelect").value=record.id;renderKnownRosterDetails();toast("Mannschaftslogo gespeichert.");
+  }
+  $("knownRosterLogoInput").onchange=async input=>{
+    const file=input.target.files?.[0],record=selectedKnownRoster();input.target.value="";
+    if(!record)return toast("Bitte zuerst eine bekannte Mannschaft auswählen.");if(!file)return;
+    try{await saveManualKnownLogo(record,file);}catch(error){$("knownRosterLogoStatus").textContent=error.message;toast(error.message);}
+  };
+  $("knownRosterLogoOpen").onclick=()=>{const url=officialRosterLogoUrl(selectedKnownRoster()?.logoUrl);if(url)window.open(url,"_blank","noopener,noreferrer");};
+  $("knownRosterLogoPaste").onclick=async()=>{
+    const record=selectedKnownRoster();if(!record)return;
+    try{
+      if(!navigator.clipboard?.read)throw Error("Bildzugriff auf Zwischenablage nicht verfügbar.");
+      const items=await navigator.clipboard.read();
+      for(const item of items)for(const type of ["image/png","image/jpeg","image/webp"])if(item.types.includes(type)){await saveManualKnownLogo(record,await item.getType(type));return;}
+      throw Error("Kein unterstütztes Bild in der Zwischenablage.");
+    }catch(error){$("knownRosterLogoStatus").textContent=error.message+" Bitte alternativ Bilddatei auswählen.";}
+  };
+  let knownLogoBatchBusy=false,knownLogoBatchCancelled=false;
+  $("knownRosterLogoCancel").onclick=()=>{knownLogoBatchCancelled=true;$("knownRosterLogoBatchStatus").textContent="Abbruch nach laufendem Abruf …";};
+  $("knownRosterLogoMissing").onclick=async()=>{
+    if(knownLogoBatchBusy)return;
+    const records=await listInternalRecords(INTERNAL_ROSTER_STORE);
+    const pending=records.filter(r=>!validKnownLogo(r.logoDataUrl)&&(effectiveKnownLogo(r,records)||officialRosterLogoUrl(r.logoUrl)));
+    if(!pending.length)return;
+    if(!confirm(pending.length+" fehlende Logo-Zuordnungen ergänzen? Externe Abrufe können einige Zeit dauern."))return;
+    knownLogoBatchBusy=true;knownLogoBatchCancelled=false;$("knownRosterLogoCancel").hidden=false;renderKnownLogoOverview();
+    let done=0,failed=0,processed=0;const attempted=new Map();
+    try{
+      for(const record of pending){
+        if(knownLogoBatchCancelled)break;
+        $("knownRosterLogoBatchStatus").textContent=(processed+1)+"/"+pending.length+" · "+record.teamName;
+        try{
+          let data=effectiveKnownLogo(record,records);
+          const url=officialRosterLogoUrl(record.logoUrl);
+          if(!data&&url){
+            if(!attempted.has(url))attempted.set(url,fetchOfficialLogo(url).then(r=>r.blob()).then(knownLogoFromBlob).catch(()=>null));
+            data=await attempted.get(url);
+          }
+          if(!data)throw Error("Logo nicht verfügbar.");
+          const latest=(await listInternalRecords(INTERNAL_ROSTER_STORE)).find(r=>r.id===record.id);
+          if(latest&&!validKnownLogo(latest.logoDataUrl)){
+            const updated={...latest,logoDataUrl:data};await writeInternalRecord(INTERNAL_ROSTER_STORE,updated);Object.assign(record,updated);
+          }else if(latest)Object.assign(record,latest);
+          done++;
+        }catch{failed++;}
+        processed++;
+      }
+    }finally{
+      knownLogoBatchBusy=false;$("knownRosterLogoCancel").hidden=true;await refreshKnownRosterOptions();
+      $("knownRosterLogoBatchStatus").textContent=done+" ergänzt · "+failed+" fehlgeschlagen"+(knownLogoBatchCancelled?" · abgebrochen":"")+". Fehlende Logos können manuell importiert werden.";
+    }
+  };
   function selectedKnownRoster(){const id=$("knownRosterSelect")?.value;return knownRosterRecords.find(record=>record.id===id)||null}
   async function applyKnownRosterToTeam(team){
     const record=selectedKnownRoster();if(!record)return toast("Bitte zuerst eine bekannte Mannschaft auswählen.");
