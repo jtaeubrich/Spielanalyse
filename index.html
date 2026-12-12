@@ -4397,7 +4397,7 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
   // Season fixture import and "Offizielle Daten aktualisieren" share the same
   // non-destructive club-logo synchronisation. No player or goalkeeper changes.
   function officialLogoDiagnostic(statusId,matchId){
-    const report={version:"official-logo-debug-1",time:new Date().toISOString(),matchId:String(matchId||""),proxyConfigured:!!storedProxyToken(),steps:[]};
+    const report={version:"official-logo-debug-2",time:new Date().toISOString(),matchId:String(matchId||""),proxyConfigured:!!storedProxyToken(),steps:[]};
     const status=$(statusId);
     let panel=$(statusId+"LogoDebug");
     if(!panel){
@@ -4440,7 +4440,7 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
           if(!updated.logoDataUrl&&updated.logoUrl){
             if(!cachedLogos.has(updated.logoUrl)){
               cachedLogos.set(updated.logoUrl,(async()=>{
-                const response=await fetchOfficialLogo(updated.logoUrl);
+                const response=await fetchOfficialLogo(updated.logoUrl,(step,fields)=>log(step,{name:entry.teamName,...fields}));
                 log("logo response",{name:entry.teamName,status:response.status,contentType:response.headers.get("content-type")});
                 if(!response.ok)throw Error("Logo-Proxy HTTP "+response.status);
                 const blob=await response.blob();
@@ -8512,7 +8512,7 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
             updated.logoUrl=logo.logoUrl;
             if(!record.logoDataUrl||record.logoUrl!==logo.logoUrl){
               try{
-                const logoResponse=await fetchOfficialLogo(logo.logoUrl);
+                const logoResponse=await fetchOfficialLogo(logo.logoUrl,(step,fields)=>log(step,{side:current,...fields}));
                 log("logo response",{side:current,status:logoResponse.status,contentType:logoResponse.headers.get("content-type")});
                 if(!logoResponse.ok)throw Error("Logo HTTP "+logoResponse.status);
                 const blob=await logoResponse.blob();log("logo blob",{side:current,type:blob.type,size:blob.size});
@@ -8537,19 +8537,38 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
     finally{log("finished");button.disabled=false}
   };
   const HANDBALL_NET_WORKER="https://handball360-proxy-235703972531.europe-west1.run.app";
-  async function fetchOfficialLogo(url){
+  async function fetchOfficialLogo(url,log=()=>{}){
     const u=new URL(url);
     if(u.protocol!=="https:"||u.hostname!=="handball360.isquad.de"||u.port||u.username||u.password||u.search||u.hash||!/^\/images\/afiliacion_clubs\/[0-9]+\/square_[a-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(u.pathname))throw Error("Ungültige offizielle Logo-URL");
+    const start=Date.now();
+    const clean=value=>String(value||"").replace(/https?:\/\/\S+/g,"[URL]").replace(/Bearer\s+\S+/gi,"[redacted]").slice(0,240);
+    const exception=error=>({name:clean(error?.name),message:clean(error?.message),causeCode:clean(error?.cause?.code),causeMessage:clean(error?.cause?.message)});
+    log("direct logo start",{host:u.hostname});
     try{
       const response=await fetch(u.href,{mode:"cors",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(6000)});
-      if(response.ok&&["image/png","image/jpeg","image/webp"].includes((response.headers.get("content-type")||"").split(";")[0])){
+      const type=(response.headers.get("content-type")||"").split(";")[0];
+      log("direct logo response",{status:response.status,contentType:type,elapsedMs:Date.now()-start});
+      if(response.ok&&["image/png","image/jpeg","image/webp"].includes(type)){
         const blob=await response.blob();
+        log("direct logo body",{size:blob.size,type:blob.type});
         if(blob.size>0&&blob.size<=1048576)return new Response(blob,{status:200,headers:{"Content-Type":blob.type,"X-Logo-Source":"direct"}});
       }
-    }catch{/* CORS or network: use the authenticated proxy. */}
-    const response=await fetch(HANDBALL_NET_WORKER+"/logo?url="+encodeURIComponent(u.href),{headers:{Authorization:proxyBearerToken()}});
+    }catch(error){log("direct logo failed",{...exception(error),elapsedMs:Date.now()-start});}
+    const proxyStart=Date.now();
+    log("proxy logo start",{configured:!!storedProxyToken()});
+    let response;
+    try{response=await fetch(HANDBALL_NET_WORKER+"/logo?url="+encodeURIComponent(u.href),{headers:{Authorization:proxyBearerToken()}});}
+    catch(error){log("proxy request failed",{...exception(error),elapsedMs:Date.now()-proxyStart});throw error;}
+    log("proxy logo response",{status:response.status,contentType:response.headers.get("content-type"),elapsedMs:Date.now()-proxyStart});
     if(!response.ok){
-      let detail="";try{const data=await response.json();detail=[data?.error?.code,data?.error?.message].filter(Boolean).join(": ");}catch{}
+      let detail="";
+      try{
+        const data=await response.json(),error=data?.error||{};
+        detail=[clean(error.code),clean(error.message)].filter(Boolean).join(": ");
+        const d=error.diagnostic;
+        const safeException=e=>({name:clean(e?.name),message:clean(e?.message),causeCode:clean(e?.causeCode),causeMessage:clean(e?.causeMessage),causes:Array.isArray(e?.causes)?e.causes.slice(0,5).map(c=>({code:clean(c?.code),message:clean(c?.message)})):[]});
+        log("proxy technical error",{code:clean(error.code),message:clean(error.message),diagnostic:d?{version:clean(d.version),phase:clean(d.phase),attempts:d.attempts,redirectCount:d.redirectCount,upstreamStatus:d.upstreamStatus,aborted:!!d.aborted,exception:d.exception?safeException(d.exception):null,trace:Array.isArray(d.trace)?d.trace.slice(0,10).map(t=>({attempt:t.attempt,status:t.status,phase:clean(t.phase),...safeException(t)})):[]}:null});
+      }catch{log("proxy error body unavailable");}
       throw Error("Logo HTTP "+response.status+(detail?" · "+detail:""));
     }
     return response;
@@ -10292,7 +10311,7 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
       let failure="";
       if(!logoDataUrl)for(const url of urls){
         try{
-          const response=await fetchOfficialLogo(url);
+          const response=await fetchOfficialLogo(url,(step,fields)=>log(step,{side,...fields}));
           log("logo response",{side,url:safeUrl(url),status:response.status,contentType:response.headers.get("content-type")});
           if(!response.ok)throw Error("HTTP "+response.status);
           const blob=await response.blob();
