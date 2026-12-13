@@ -81,7 +81,7 @@ describe("Team Space: trainer content shared by default with explicit opt-out",(
       video:pub.video,isVideoscoutingFile:pub.isVideoscoutingFile
     })).toBe(55);
     expect(pub.isVideoscoutingFile).toBe(false);
-    expect(pub.video).not.toHaveProperty("analysisClockMs");
+    expect(pub.video.analysisClockMs).toBe(82000);
     expect(pub.video).not.toHaveProperty("localFileName");
     expect(pub.video).not.toHaveProperty("localPath");
   });
@@ -221,5 +221,33 @@ describe("Team Space: trainer content shared by default with explicit opt-out",(
     local.home={players:local.home.players,name:local.home.name};
     local.events[0]={time:local.events[0].time,...local.events[0]};
     expect(publicGameSignature(local)).toBe(publicGameSignature(remote));
+  });
+});
+
+describe("Live scouting publication without a video reference",()=>{
+  it("preserves both half origins and event timestamps through individual and season publication",()=>{
+    const game=original();
+    game.isVideoscoutingFile=false;
+    game.video={syncUnit:"seconds",analysisTimeBasis:"live-elapsed-ms",
+      h1LiveStartMs:10450,h2LiveStartMs:2000000,analysisClockMs:2100000,
+      localFileName:"private.mov",localPath:"/private/local.mov"};
+    game.events=[{id:1,half:1,time:8,realTime:18118,type:"goal"},
+      {id:2,half:1,time:33,realTime:51975,type:"goal"},
+      {id:3,half:2,time:1510,realTime:2010000,type:"goal"}];
+    const copy=structuredClone(game);
+    const pub=publicGameForTeamSpace(game);
+    const season=publicSeasonForTeamSpace({games:[{id:"match",data:game}]}).games[0].data;
+    expect(season).toEqual(pub);
+    expect(pub.events.map(e=>e.realTime)).toEqual([18118,51975,2010000]);
+    expect(pub.video).toEqual({syncUnit:"seconds",analysisTimeBasis:"live-elapsed-ms",
+      h1LiveStartMs:10450,h2LiveStartMs:2000000,analysisClockMs:2100000});
+    expect(publicGameForTeamSpace(pub)).toEqual(pub);
+    expect(game).toEqual(copy);
+    const video={...pub.video,h1SyncRealTime:2,h2SyncRealTime:1800};
+    const positions=pub.events.map(e=>eventVideoSeconds(e,{video,isVideoscoutingFile:false}));
+    expect(positions[0]).toBeCloseTo(9.668,3);
+    expect(positions[1]).toBeCloseTo(43.525,3);
+    expect(positions[2]).toBe(1810);
+    expect(positions[1]-positions[0]).toBeCloseTo(33.857,3);
   });
 });
