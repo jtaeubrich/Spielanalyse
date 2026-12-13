@@ -44,12 +44,12 @@ function youtubeIdFromVideo(video){
     return YOUTUBE_ID.test(id)?id:"";
   }catch{return ""}
 }
-function sharedYoutubeVideo(video){
+function sharedVideoTiming(video,shareLiveTiming=false){
   if(!video||typeof video!=="object"||Array.isArray(video))return null;
   const id=youtubeIdFromVideo(video);
-  if(!id)return null;
+  if(!id&&!shareLiveTiming)return null;
   const shared={
-    youtubeId:id,youtubeUrl:"https://www.youtube.com/watch?v="+id,
+    ...(id?{youtubeId:id,youtubeUrl:"https://www.youtube.com/watch?v="+id}:{}),
     // Explicit units avoid legacy migration interpreting a video clock as ms.
     syncUnit:video.syncUnit==="ms"?"ms":"seconds"
   };
@@ -66,6 +66,8 @@ function sharedYoutubeVideo(video){
       (number>=0||["h1SyncRealTime","h2SyncRealTime","kickoff"].includes(key)))
       shared[key]=number;
   }
+  if(shareLiveTiming&&video.analysisClockMs!==null&&video.analysisClockMs!==undefined&&video.analysisClockMs!==""&&Number.isFinite(Number(video.analysisClockMs))&&Number(video.analysisClockMs)>=0)
+    shared.analysisClockMs=Number(video.analysisClockMs);
   if(Array.isArray(video.reviewClockAnchors)){
     const anchors=video.reviewClockAnchors.filter(anchor=>
       [1,2].includes(Number(anchor?.half))&&
@@ -128,7 +130,8 @@ export function publicGameForTeamSpace(game){
     !game.home||!game.away||!Array.isArray(game.events))
     throw Error("Spiel enthält keine gültigen Team- und Ereignisdaten.");
   const source={};
-  const youtubeVideo=sharedYoutubeVideo(game.video);
+  const shareLiveTiming=!game.isVideoscoutingFile;
+  const youtubeVideo=sharedVideoTiming(game.video,shareLiveTiming);
   for(const [key,value] of Object.entries(game)){
     // Whether the source was video-scouted changes the interpretation of
     // event.realTime and must survive cross-device transfer.
@@ -138,7 +141,7 @@ export function publicGameForTeamSpace(game){
       source.timer={duration:value?.duration||25};
     }else if(key==="events"){
       source.events=value.map(event=>publicEvent(event,{
-        shareVideoTime:Boolean(youtubeVideo)
+        shareVideoTime:shareLiveTiming||Boolean(youtubeVideo)
       })).filter(Boolean);
     }else source[key]=clean(value);
   }
