@@ -423,11 +423,12 @@ describe("alignment of recorded video jump marks", () => {
     const options = { events, video: { h1SyncRealTime: 15, h1LiveStartMs: 200000 } };
 
     expect(planEventVideoAlignment(anchor, 93.5, options)).toEqual({
-      ok: true, half: 1, offsetMs: 7500,
+      ok: true, half: 1, offsetMs: 7500, estimatedCount: 1,
       updates: [
         { event: anchor, realTime: 278500 },
         { event: later, realTime: 312500 },
-        { event: tieAfter, realTime: 279500 }
+        { event: tieAfter, realTime: 279500 },
+        { event: estimated, realTime: 289500 }
       ]
     });
     expect(events.map(event => event.realTime)).toEqual([
@@ -447,6 +448,58 @@ describe("alignment of recorded video jump marks", () => {
     });
     expect(planEventVideoAlignment(estimated, 70, options)).toEqual({
       ok: false, reason: "missing-reference"
+    });
+  });
+});
+
+describe("alignment after missing live-scoping timestamps", () => {
+  test("reconstructs following positions from the last recorded anchor, not the stopped game clock", () => {
+    const earlier={id:1,half:1,time:240,realTime:390000};
+    const anchor={id:2,half:1,time:281,realTime:452000};
+    const missing={id:3,half:1,time:331};
+    const later={id:4,half:1,time:739,realTime:1010000};
+    const afterLater={id:5,half:1,time:749,realTime:null};
+    const second={id:6,half:2,time:1569};
+    const events=[earlier,anchor,missing,later,afterLater,second];
+    const options={events,video:{h1SyncRealTime:11,h2SyncRealTime:2321,
+      h1LiveStartMs:148000,h2LiveStartMs:2458000},durationMinutes:25};
+    const before=structuredClone(events);
+    const plan=planEventVideoAlignment(anchor,313,options);
+    expect(plan).toMatchObject({ok:true,half:1,offsetMs:-2000,estimatedCount:2,
+      updates:[{event:anchor,realTime:450000},{event:missing,realTime:500000},
+        {event:later,realTime:1008000},{event:afterLater,realTime:1018000}]});
+    expect(events).toEqual(before);
+    for(const {event,realTime} of plan.updates) event.realTime=realTime;
+    expect(eventVideoSeconds(missing,options)).toBe(363);
+    expect(eventVideoSeconds(anchor,options)).toBe(313);
+    expect(second.realTime).toBeUndefined();
+    expect(earlier.realTime).toBe(390000);
+  });
+
+  test("allows an estimated live reference, including when every timestamp is missing", () => {
+    const earlier={half:1,time:20},anchor={half:1,time:35},
+      later={half:1,time:60,realTime:null},second={half:2,time:1520};
+    const options={events:[earlier,anchor,later,second],
+      video:{h1SyncRealTime:10,h2SyncRealTime:2000,h1LiveStartMs:123000}};
+    expect(planEventVideoAlignment(anchor,50,options)).toMatchObject({
+      ok:true,half:1,offsetMs:5000,estimatedCount:2,
+      updates:[{event:anchor,realTime:163000},{event:later,realTime:188000}]
+    });
+    expect(planEventVideoAlignment(anchor,45,options)).toMatchObject({
+      ok:true,offsetMs:0,estimatedCount:2
+    });
+    expect(earlier.realTime).toBeUndefined();
+    expect(second.realTime).toBeUndefined();
+  });
+
+  test("uses the second-half sync independently and leaves H1 untouched", () => {
+    const h1={half:1,time:1499,realTime:1700000};
+    const reference={half:2,time:1569},following={half:2,time:1600};
+    const options={events:[h1,reference,following],
+      video:{h1SyncRealTime:11,h2SyncRealTime:2321,h2LiveStartMs:2458000}};
+    expect(planEventVideoAlignment(reference,2400,options)).toMatchObject({
+      ok:true,half:2,offsetMs:10000,estimatedCount:2,
+      updates:[{event:reference,realTime:2537000},{event:following,realTime:2568000}]
     });
   });
 });

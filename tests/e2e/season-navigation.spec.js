@@ -218,3 +218,55 @@ test("a passive season analysis preview exports the selected game without openin
   await expect(page.locator('[data-tab="video"]')).toBeHidden();
   await expect(page.locator("#analysisOpenSeasonGame")).toBeVisible();
 });
+
+test("replacing the active season game JSON keeps repaired timestamps through autosave and reopening",async({page})=>{
+  const original=game("Aktives Saisonspiel",{events:[
+    {id:"goal-1",type:"goal",team:"home",half:1,time:35,scoreH:1,scoreA:0,pId:null},
+    {id:"goal-2",type:"goal",team:"home",half:1,time:281,scoreH:2,scoreA:0,pId:null}
+  ],home:"TSV Kronshagen",away:"Gast"});
+  original.video={...original.video,h1SyncRealTime:11,h2SyncRealTime:2321,
+    h1LiveStartMs:null,h2LiveStartMs:null,youtubeId:null,youtubeUrl:null,syncUnit:"seconds"};
+  original.liveScoutingCompleted=true;
+  const repaired=structuredClone(original);
+  repaired.video.h1LiveStartMs=148000;
+  repaired.video.h2LiveStartMs=2458000;
+  repaired.events[0].realTime=182611;
+  repaired.events[1].realTime=451957;
+  repaired.events[1].videoAnnotation={shapes:[],comment:"Korrigierte Szene"};
+  const session=()=>page.evaluate(()=>JSON.parse(localStorage.getItem("handballSpielanalyse.session")));
+  await page.goto("/");
+  await openSeasonSetup(page);
+  await page.locator("#seasonGameInput").setInputFiles(upload("active-season.json",original));
+  await expect(page.locator("#seasonGameCount")).toContainText("1 Spiel");
+  await page.locator("#setupModeSingle").click();
+  await page.locator("#setupSeasonGameSelect").selectOption({index:1});
+  await page.locator("#setupSeasonContinue").click();
+  await expect.poll(async()=>(await session())?.state?.gameName).toBe(original.gameName);
+  const linkedId=(await session()).seasonGameId;
+  expect(linkedId).toBeTruthy();
+  await openSeasonSetup(page);
+  expect((await session()).seasonGameId).toBe(linkedId);
+  const chooser=page.waitForEvent("filechooser");
+  await page.locator("#seasonGameList").getByRole("button",{name:"JSON ersetzen",exact:true}).click();
+  await (await chooser).setFiles(upload("active-season.json",repaired));
+  await expect.poll(async()=>(await session())?.state?.events?.[1]?.realTime).toBe(451957);
+  expect((await session()).state.video.h1LiveStartMs).toBe(148000);
+  expect((await session()).seasonGameId).toBe(linkedId);
+
+  // The key regression was the previous session overwriting the new archive
+  // on the next save/open. Verify both the live session and archived copy.
+  await openSeasonSetup(page);
+  await page.locator("#setupModeSingle").click();
+  await page.locator("#setupSeasonGameSelect").selectOption({index:1});
+  await page.locator("#setupSeasonContinue").click();
+  await expect.poll(async()=>(await session())?.state?.events?.[0]?.realTime).toBe(182611);
+  await page.reload();
+  await openSeasonSetup(page);
+  await page.locator("#setupModeSingle").click();
+  await page.locator("#setupSeasonGameSelect").selectOption({index:1});
+  await page.locator("#setupSeasonContinue").click();
+  await expect.poll(async()=>(await session())?.state?.events?.[1]?.realTime).toBe(451957);
+  expect((await session()).state.video.h2LiveStartMs).toBe(2458000);
+  expect((await session()).state.events[1].videoAnnotation.comment).toBe("Korrigierte Szene");
+  expect((await session()).seasonGameId).toBe(linkedId);
+});

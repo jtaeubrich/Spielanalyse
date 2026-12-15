@@ -343,7 +343,12 @@ export function eventRealTimeFromVideoPosition(
   };
 }
 
-/** Plan a constant correction for recorded timestamps starting at a reference event. */
+/** Plan a constant correction from a reference event, without mutating events.
+ * For a live-scouted match missing timestamps can only be estimated. Use the
+ * last recorded event in the same half and the game-clock delta, or the H1/H2
+ * sync fallback if no recorded anchor exists. Video-only official estimates
+ * remain unconfirmed (the official review already uses local anchor events).
+ */
 export function planEventVideoAlignment(event, videoSeconds, options = {}) {
   const target = eventRealTimeFromVideoPosition(event, videoSeconds, options);
   if (!target.ok) return target;
@@ -351,26 +356,55 @@ export function planEventVideoAlignment(event, videoSeconds, options = {}) {
   const events = options.events || [];
   const index = events.indexOf(event);
   const gameTime = visibleGameTimeSeconds(event);
-  if (index === -1 || !finiteValue(event.realTime) || !Number.isFinite(gameTime)) {
+  if (index === -1 || !Number.isFinite(gameTime)) {
     return { ok: false, reason: "missing-reference" };
   }
 
-  const offsetMs = target.realTime - Number(event.realTime);
+  const baseTime = (candidate, candidateIndex) => {
+    if (finiteValue(candidate.realTime)) return Number(candidate.realTime);
+    if (options.isVideoscoutingFile) return NaN;
+    const time = visibleGameTimeSeconds(candidate);
+    if (!Number.isFinite(time)) return NaN;
+    let previous = null;
+    events.forEach((point, pointIndex) => {
+      if (!finiteValue(point.realTime) ||
+          eventHalf(point, options.durationMinutes) !== target.half) return;
+      const at = visibleGameTimeSeconds(point);
+      if (!Number.isFinite(at) || at > time ||
+          (at === time && pointIndex >= candidateIndex)) return;
+      if (!previous || at > previous.time ||
+          (at === previous.time && pointIndex > previous.index))
+        previous = {time: at, index: pointIndex, realTime: Number(point.realTime)};
+    });
+    if (previous) return previous.realTime + Math.round((time - previous.time) * 1000);
+    // Convert the game-clock fallback into the same Realzeit basis as stored
+    // events (including the original live half anchor, when present).
+    const fallback = eventVideoSeconds({...candidate, time}, options);
+    const mapped = eventRealTimeFromVideoPosition(candidate, fallback, options);
+    return mapped.ok ? mapped.realTime : NaN;
+  };
+
+  const reference = baseTime(event, index);
+  if (!Number.isFinite(reference)) return { ok: false, reason: "missing-reference" };
+  const offsetMs = target.realTime - reference;
   const updates = [{ event, realTime: target.realTime }];
+  let estimatedCount = finiteValue(event.realTime) ? 0 : 1;
   events.forEach((later, laterIndex) => {
     const laterTime = visibleGameTimeSeconds(later);
     if (!Number.isFinite(laterTime) || laterTime < gameTime ||
         (laterTime === gameTime && laterIndex <= index) ||
-        eventHalf(later, options.durationMinutes) !== target.half ||
-        !finiteValue(later.realTime)) return;
-    updates.push({ event: later, realTime: Number(later.realTime) + offsetMs });
+        eventHalf(later, options.durationMinutes) !== target.half) return;
+    const base = baseTime(later, laterIndex);
+    if (!Number.isFinite(base)) return;
+    if (!finiteValue(later.realTime)) estimatedCount++;
+    updates.push({ event: later, realTime: base + offsetMs });
   });
 
   if (updates.some(({ event, realTime }) => eventVideoSeconds({ ...event, realTime }, options) < -0.0005)) {
     return { ok: false, reason: "before-video" };
   }
 
-  return { ok: true, half: target.half, offsetMs, updates };
+  return { ok: true, half: target.half, offsetMs, updates, estimatedCount };
 }
 
 /** New video-scouting events retain their exact video position and, when a

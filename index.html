@@ -2735,7 +2735,7 @@ import { analysisViewSide, analysisVideoRole, analysisPerspectiveText } from "./
 import { selectSeasonPreviewGame } from "./src/season-selection.js?v=1";
 import { seasonGameSummary as coreSeasonGameSummary, seasonTeamAggregate as coreSeasonTeamAggregate, seasonPlayerAggregate as coreSeasonPlayerAggregate, seasonEventPlayerKey as coreSeasonEventPlayerKey, seasonEventMatchesTeam as coreSeasonEventMatchesTeam, seasonEventMatchesPlayer as coreSeasonEventMatchesPlayer, seasonMatchesType as coreSeasonMatchesType, seasonDimension as coreSeasonDimension, filterSeasonEntries as coreFilterSeasonEntries, filterSeasonShots as coreFilterSeasonShots, createSeasonPlayerKeyResolver as coreCreateSeasonPlayerKeyResolver, createAliasedSeasonPlayerKeyResolver as coreCreateAliasedSeasonPlayerKeyResolver, setSeasonPlayerAlias as coreSetSeasonPlayerAlias, groupMatchPlayers as coreGroupMatchPlayers } from "./src/season-core.js";
 import { specialTeamsForState as coreSpecialTeamsForState } from "./src/special-teams.js";
-import { syncPointSeconds as coreSyncPointSeconds, eventHalf as coreVideoEventHalf, syncForHalf as coreSyncForHalf, halfSyncFromOfficialGoal as coreHalfSyncFromOfficialGoal, officialVideoEvent as coreOfficialVideoEvent, eventVideoSeconds as coreEventVideoSeconds, eventVideoPosition as coreEventVideoPosition, estimateReviewGameTime as coreEstimateReviewGameTime, reviewPosition as coreReviewPosition, eventRealTimeFromVideoPosition as coreEventRealTimeFromVideoPosition, planEventVideoAlignment as corePlanEventVideoAlignment, videoScoutingEventStamp as coreVideoScoutingEventStamp, reconstructedGameClock as coreReconstructedGameClock, scoreAtVideoPosition as coreScoreAtVideoPosition, sortMatchEventsByGameTime as coreSortMatchEventsByGameTime, matchEventForVideoTime as coreMatchEventForVideoTime } from "./src/video-sync.js?v=154";
+import { syncPointSeconds as coreSyncPointSeconds, eventHalf as coreVideoEventHalf, syncForHalf as coreSyncForHalf, halfSyncFromOfficialGoal as coreHalfSyncFromOfficialGoal, officialVideoEvent as coreOfficialVideoEvent, eventVideoSeconds as coreEventVideoSeconds, eventVideoPosition as coreEventVideoPosition, estimateReviewGameTime as coreEstimateReviewGameTime, reviewPosition as coreReviewPosition, eventRealTimeFromVideoPosition as coreEventRealTimeFromVideoPosition, planEventVideoAlignment as corePlanEventVideoAlignment, videoScoutingEventStamp as coreVideoScoutingEventStamp, reconstructedGameClock as coreReconstructedGameClock, scoreAtVideoPosition as coreScoreAtVideoPosition, sortMatchEventsByGameTime as coreSortMatchEventsByGameTime, matchEventForVideoTime as coreMatchEventForVideoTime } from "./src/video-sync.js?v=155";
 import { createScenePlayback, localVideoAdapter, youtubeAdapter } from "./src/video-playback.js";
 import { resolveYoutubeReference, storeYoutubeReference } from "./src/video-reference.js";
 import { selectRecorderMimeType, exportClipFilename } from "./src/clip-export.js";
@@ -3412,17 +3412,19 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
     if(!mediaReady())return toast("Zuerst das passende Video laden.");
     const result=corePlanEventVideoAlignment(e,mediaSeconds(),videoSyncOptions());
     if(!result.ok){
-      if(result.reason==="missing-reference")return toast("Bitte ein Event mit erfasster Spiel- und Realzeit wählen.");
+      if(result.reason==="missing-reference")return toast("Bitte ein Ereignis mit berechenbarer Videozeit auswählen.");
       if(result.reason==="missing-sync")return toast(`Bitte zuerst den Anpfiff H${result.half} als Syncpunkt setzen.`);
       if(result.reason==="before-sync")return toast("Die aktuelle Videoposition liegt vor dem Syncpunkt dieser Halbzeit.");
       if(result.reason==="before-video")return toast("Durch den Versatz würde ein Event vor den Videobeginn rutschen.");
       return toast("Aktuelle Videozeit konnte nicht gelesen werden.");
     }
     const count=result.updates.length-1;
-    if(!count)return toast("Keine nachfolgenden Events mit erfasster Zeit in dieser Halbzeit.");
-    if(!result.offsetMs)return toast("Das ausgewählte Event liegt bereits an dieser Videoposition.");
+    if(!count)return toast("Keine nachfolgenden Ereignisse mit berechenbarer Videozeit in dieser Halbzeit.");
+    if(!result.offsetMs&&!result.estimatedCount)return toast("Das ausgewählte Event liegt bereits an dieser Videoposition.");
     const offset=new Intl.NumberFormat("de-DE",{signDisplay:"always",maximumFractionDigits:3}).format(result.offsetMs/1000);
-    if(!confirm(`Dieses Event und ${count} nachfolgende Events in H${result.half} um ${offset} s verschieben?`))return;
+    const estimateNote=result.estimatedCount?
+      "\n\n"+result.estimatedCount+" Ereignisse ohne Realzeit werden anhand von Spielzeit und vorhandenen Zeitankern geschätzt. Nicht erfasste Spielunterbrechungen lassen sich daraus nicht rekonstruieren. Bitte anschließend prüfen.":"";
+    if(!confirm(`Dieses Event und ${count} nachfolgende Events in H${result.half} um ${offset} s verschieben?${estimateNote}`))return;
     for(const {event,realTime} of result.updates)event.realTime=realTime;
     pinMatchReviewEvent(state.events.indexOf(e));
     videoEditorCommit(`${result.updates.length} Sprungmarken in H${result.half} um ${offset} s verschoben.`);
@@ -3759,8 +3761,17 @@ for(const [id,team] of [["activeOwnDefense","home"],["activeOpponentDefense","aw
     const data=parseGameText(await file.text()),replacement=seasonNormalizeGame(data,file.name);
     if(replacement.id!==target.id&&!confirm("Die ausgewählte Datei scheint ein anderes Spiel zu sein. Dieses Saisonspiel trotzdem damit ersetzen?"))return false;
     replacement.id=target.id;replacement.selected=target.selected!==false;replacement.ownTeam=seasonOwnTeam(replacement);replacement.opponentTeam=replacement.ownTeam==="home"?"away":replacement.ownTeam==="away"?"home":null;
-    const index=seasonGames.findIndex(game=>game.id===target.id);seasonGames[index]=replacement;
-    renderSeason();persistSeasonSoon();toast("Saisonspiel aktualisiert");return true;
+    const index=seasonGames.findIndex(game=>game.id===target.id);
+    if(activeSeasonGameId===targetId){
+      // Reload the active working copy BEFORE installing the replacement in
+      // the season. applyLoadedGameText persists the previous session first;
+      // it must write to the old entry, never to the imported replacement.
+      if(!applyLoadedGameText(JSON.stringify(replacement.state),false,replacement.fileName,null,targetId,true))
+        throw Error("Importierter Spielstand konnte nicht geöffnet werden.");
+      replacement.state=structuredClone(seasonGames[index].state);
+    }
+    seasonGames[index]=replacement;
+    renderSeason();persistSeasonSoon();await storeInternalSeason();toast("Saisonspiel aktualisiert");return true;
   }
   function deleteSeasonGame(id){
     const game=seasonGames.find(item=>item.id===id);if(!game)return;
@@ -9727,7 +9738,7 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
   function savedYoutubeReference(){return resolveYoutubeReference(state.video)}
   function restoreSavedVideoReference(){const youtube=savedYoutubeReference();$("youtubeUrl").value=youtube;if(youtube)$("videoMessage").textContent='YouTube-Link aus der Spieldatei übernommen. Zum Öffnen „YouTube laden“ wählen.';else if(state.video?.localFileName)$("videoMessage").textContent=`Gespeichertes lokales Video „${state.video.localFileName}“ bitte erneut auswählen.`}
   const gameFileTypes=GAME_FILE_TYPES;
-  function applyLoadedGameText(text,historical,fileName,handle=null,linkedSeasonGameId=null,openPreparation=false){try{homeSessionDeleted=false;if(linkedSeasonGameId)enterSeasonWorkspace();if(!linkedSeasonGameId){enterStandaloneWorkspace({restore:false});showSetupMode("single",{focused:true});$("analysisPerspectiveSelect").value="neutral";$("analysisTeamFilter").value="all";$("analysisPlayerFilter").value="all"}persistSession();void teamSpaceSaveStandaloneNow();teamStandaloneActiveId=null;analysisSelectedGameId="";matchReviewMode=false;const loaded=parseGameText(text);resetLoadedVideo();activeSeasonGameId=linkedSeasonGameId;state=loaded;ownTeam=["home","away"].includes(loaded.ownTeam)?loaded.ownTeam:"away";state.ownTeam=ownTeam;state.isHistorical=historical;currentGameFileHandle=handle;currentGameFileName=fileName||null;gameBase=Number(state.timer?.secondsElapsed||0);liveClockBase=Number(state.video?.analysisClockMs||0);liveClockInitialized=false;gameRunning=videoRunning=liveClockRunning=false;normalize();restoreSavedVideoReference();videoBase=Number(state.video?.analysisClockMs||0);analysisMode=historical?"video":state.isVideoscoutingFile?"video":"live";matchReviewMode=false;setAnalysisMode(analysisMode);update();if(openPreparation)showSetupMode("single",{focused:linkedSeasonGameId?setupFocused:true});showTab(openPreparation?"setup":historical?"analysis":"match");if(!historical&&state.liveScoutingCompleted&&analysisMode==="live")setMatchReviewMode(true,{announce:false,navigate:!openPreparation});if(savedYoutubeReference())$("youtubeForm").requestSubmit();homeHasSession=true;toast(linkedSeasonGameId?(historical?"Saisonspiel zur Analyse geöffnet":"Saisonspiel zum Fortsetzen geladen"):(historical?"Spiel für Analyse geladen":"Spiel zum Fortsetzen geladen"))}catch(error){toast(error?.message||"JSON konnte nicht geladen werden")}}
+  function applyLoadedGameText(text,historical,fileName,handle=null,linkedSeasonGameId=null,openPreparation=false){try{homeSessionDeleted=false;if(linkedSeasonGameId)enterSeasonWorkspace();if(!linkedSeasonGameId){enterStandaloneWorkspace({restore:false});showSetupMode("single",{focused:true});$("analysisPerspectiveSelect").value="neutral";$("analysisTeamFilter").value="all";$("analysisPlayerFilter").value="all"}persistSession();void teamSpaceSaveStandaloneNow();teamStandaloneActiveId=null;analysisSelectedGameId="";matchReviewMode=false;const loaded=parseGameText(text);resetLoadedVideo();activeSeasonGameId=linkedSeasonGameId;state=loaded;ownTeam=["home","away"].includes(loaded.ownTeam)?loaded.ownTeam:"away";state.ownTeam=ownTeam;state.isHistorical=historical;currentGameFileHandle=handle;currentGameFileName=fileName||null;gameBase=Number(state.timer?.secondsElapsed||0);liveClockBase=Number(state.video?.analysisClockMs||0);liveClockInitialized=false;gameRunning=videoRunning=liveClockRunning=false;normalize();restoreSavedVideoReference();videoBase=Number(state.video?.analysisClockMs||0);analysisMode=historical?"video":state.isVideoscoutingFile?"video":"live";matchReviewMode=false;setAnalysisMode(analysisMode);update();if(openPreparation)showSetupMode("single",{focused:linkedSeasonGameId?setupFocused:true});showTab(openPreparation?"setup":historical?"analysis":"match");if(!historical&&state.liveScoutingCompleted&&analysisMode==="live")setMatchReviewMode(true,{announce:false,navigate:!openPreparation});if(savedYoutubeReference())$("youtubeForm").requestSubmit();homeHasSession=true;toast(linkedSeasonGameId?(historical?"Saisonspiel zur Analyse geöffnet":"Saisonspiel zum Fortsetzen geladen"):(historical?"Spiel für Analyse geladen":"Spiel zum Fortsetzen geladen"));return true}catch(error){toast(error?.message||"JSON konnte nicht geladen werden");return false}}
   async function pickGameFile(historical){if(typeof window.showOpenFilePicker!=="function")return $(historical?"fileInput":"continueGameInput").click();try{const [handle]=await window.showOpenFilePicker(gameOpenPickerOptions());const file=await handle.getFile();applyLoadedGameText(await file.text(),historical,file.name,handle)}catch(error){if(error?.name!=="AbortError")toast(error?.message||"Spiel konnte nicht geöffnet werden")}}
   function loadGameFromInput(e,historical){const f=e.target.files[0];e.target.value="";if(!f)return;const r=new FileReader();r.onload=()=>applyLoadedGameText(r.result,historical,f.name,null);r.onerror=()=>toast("JSON konnte nicht geladen werden");r.readAsText(f)}
   $("continueGameInput").onchange=e=>loadGameFromInput(e,false);$("fileInput").onchange=e=>loadGameFromInput(e,true);
@@ -10688,7 +10699,7 @@ function editorSelect(items,value,onchange,extra=""){const s=document.createElem
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("./sw.js?v=181",{updateViaCache:"none"}).then(registration => {
+        navigator.serviceWorker.register("./sw.js?v=182",{updateViaCache:"none"}).then(registration => {
           registration.update().catch(() => {});
         }).catch(error => {
           console.warn("Service Worker konnte nicht registriert werden.", error);
