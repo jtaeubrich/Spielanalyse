@@ -357,7 +357,8 @@ test("miss target with shooter-first saves immediately without a second result d
 });
 
 
-test("seven-meter quick flow commits only after the result and stamps the shot outcome",async({page})=>{
+test("seven-meter quick flow commits only after the result and stamps the shot outcome with zero configured offset",async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem("handballSpielanalyse.liveEventOffset","0"));
   const source=await openDemo(page,{assist:true,defense:true,target:true,phase:true});
   await configureOrder(page,"last");
   await page.locator("#videoToggle").click();
@@ -495,7 +496,7 @@ test("seven-meter miss with optional outside target never records a goal",async(
   });
 });
 
-test("choosing 7m inside an already started regular shot switches to shooter-first and outcome timestamp",async({page})=>{
+test("choosing 7m inside an already started regular shot uses the outcome timestamp minus the default live offset",async({page})=>{
   const source=await openDemo(page,{target:true,phase:true});
   await configureOrder(page,"last");
   await startShot(page,"away");
@@ -511,7 +512,9 @@ test("choosing 7m inside an already started regular shot switches to shooter-fir
   expect(event).toMatchObject({
     type:"goal",z:"7M",is7:true,pId:source.away.players.find(p=>p.nr===7).id
   });
-  expect(event.time).toBe(130);
+  // Live Scouting subtracts the default reaction-time offset of 3 seconds.
+  expect(event.time).toBe(127);
+  expect(event.displayTime).toBe("02:07");
 });
 
 test("seven-meter back and cancel navigate without recording events or changing shooter-last default",async({page})=>{

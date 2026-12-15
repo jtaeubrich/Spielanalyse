@@ -246,25 +246,32 @@ test("replacing the active season game JSON keeps repaired timestamps through au
   expect(linkedId).toBeTruthy();
   await openSeasonSetup(page);
   expect((await session()).seasonGameId).toBe(linkedId);
-  const chooser=page.waitForEvent("filechooser");
-  await page.locator("#seasonGameList").getByRole("button",{name:"JSON ersetzen",exact:true}).click();
-  await (await chooser).setFiles(upload("active-season.json",repaired));
+  const details=page.locator("#seasonGamesDetails");
+  if(!await details.evaluate(el=>el.open))await details.locator("summary").click();
+  const replaceButton=page.locator("#seasonGameList").getByRole("button",{name:"JSON ersetzen",exact:true});
+  await expect(replaceButton).toBeVisible();
+  const [chooser]=await Promise.all([page.waitForEvent("filechooser"),replaceButton.click()]);
+  await chooser.setFiles(upload("active-season.json",repaired));
+  await expect(page.locator("#toast")).toHaveText("Saisonspiel aktualisiert");
   await expect.poll(async()=>(await session())?.state?.events?.[1]?.realTime).toBe(451957);
   expect((await session()).state.video.h1LiveStartMs).toBe(148000);
   expect((await session()).seasonGameId).toBe(linkedId);
 
   // The key regression was the previous session overwriting the new archive
   // on the next save/open. Verify both the live session and archived copy.
-  await openSeasonSetup(page);
-  await page.locator("#setupModeSingle").click();
-  await page.locator("#setupSeasonGameSelect").selectOption({index:1});
-  await page.locator("#setupSeasonContinue").click();
+  const reopen=async()=>{
+    await page.locator('[data-tab="home"]').click();
+    await page.locator("#homeChooseSeason").click();
+    await page.locator("#homeOpen").click();
+    await page.locator("#homeLibraryList .home-list-row").first()
+      .getByRole("button",{name:"Öffnen",exact:true}).click();
+    await page.locator("#homeSeasonGames").getByRole("button",{name:"Fortsetzen",exact:true}).click();
+    await expect(page.locator("#setupContextTitle")).toContainText("Saisonspiel");
+  };
+  await reopen();
   await expect.poll(async()=>(await session())?.state?.events?.[0]?.realTime).toBe(182611);
   await page.reload();
-  await openSeasonSetup(page);
-  await page.locator("#setupModeSingle").click();
-  await page.locator("#setupSeasonGameSelect").selectOption({index:1});
-  await page.locator("#setupSeasonContinue").click();
+  await reopen();
   await expect.poll(async()=>(await session())?.state?.events?.[1]?.realTime).toBe(451957);
   expect((await session()).state.video.h2LiveStartMs).toBe(2458000);
   expect((await session()).state.events[1].videoAnnotation.comment).toBe("Korrigierte Szene");
